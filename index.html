@@ -963,34 +963,39 @@ const blOut= b => ({id:b.id,scope:b.scope,cnp:b.cnp??null,nume:b.nume||null,moti
 /* ---- LOAD ---- */
 async function dbLoadAll(){
   const c=dbClient();
-  const [st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,bl,nt,te,ra,rw,nf]=await Promise.all([
-    c.from('settings').select('*').eq('id',1).maybeSingle(),
-    c.from('members').select('*').order('lvl').order('nume'),
-    c.from('requests').select('*').order('created',{ascending:false}),
-    c.from('rulota').select('*'),
-    c.from('reservations').select('*').order('created',{ascending:false}),
-    c.from('tasks').select('*').order('deadline'),
-    c.from('logs').select('*').order('ts',{ascending:false}).limit(300),
-    c.from('factions').select('*').order('slot'),
-    c.from('businesses').select('*').order('id'),
-    c.from('employees').select('*').order('lvl'),
-    c.from('applications').select('*').order('created',{ascending:false}),
-    c.from('emp_requests').select('*').order('created',{ascending:false}),
-    c.from('shifts').select('*').order('start_at',{ascending:false}).limit(600),
-    c.from('transactions').select('*').order('created_at',{ascending:false}).limit(1500),
-    c.from('dw_contracts').select('*').order('created',{ascending:false}),
-    c.from('dw_stock').select('*'),
-    c.from('dw_moves').select('*').order('at',{ascending:false}).limit(200),
-    c.from('dw_laundry').select('*').order('created',{ascending:false}).limit(200),
-    c.from('profiles').select('*').order('created',{ascending:false}),
-    c.from('discord_roles').select('*').order('priority',{ascending:false}),
-    c.from('rulota_access').select('*').order('created',{ascending:false}).limit(600),
-    c.from('rulota_week').select('*').order('week',{ascending:false}).limit(12),
-    c.from('notifications').select('*').order('created',{ascending:false}).limit(200),
-    c.from('blacklist').select('*').order('created',{ascending:false}),
-    c.from('member_notes').select('*').order('created',{ascending:false}),
-    c.from('task_events').select('*').order('at'),
-  ]);
+  /* Interogările sunt denumite, nu numerotate: ordinea din listă nu mai poate muta
+     datele de la un tabel la altul. */
+  const Q = {
+    st: c.from('settings').select('*').eq('id',1).maybeSingle(),
+    mb: c.from('members').select('*').order('lvl').order('nume'),
+    rq: c.from('requests').select('*').order('created',{ascending:false}),
+    ru: c.from('rulota').select('*'),
+    rz: c.from('reservations').select('*').order('created',{ascending:false}),
+    tk: c.from('tasks').select('*').order('deadline'),
+    lg: c.from('logs').select('*').order('ts',{ascending:false}).limit(300),
+    fc: c.from('factions').select('*').order('slot'),
+    bz: c.from('businesses').select('*').order('id'),
+    em: c.from('employees').select('*').order('lvl'),
+    ap: c.from('applications').select('*').order('created',{ascending:false}),
+    er: c.from('emp_requests').select('*').order('created',{ascending:false}),
+    sh: c.from('shifts').select('*').order('start_at',{ascending:false}).limit(600),
+    tx: c.from('transactions').select('*').order('created_at',{ascending:false}).limit(1500),
+    dc: c.from('dw_contracts').select('*').order('created',{ascending:false}),
+    ds: c.from('dw_stock').select('*'),
+    dm: c.from('dw_moves').select('*').order('at',{ascending:false}).limit(200),
+    dl: c.from('dw_laundry').select('*').order('created',{ascending:false}).limit(200),
+    pf: c.from('profiles').select('*').order('created',{ascending:false}),
+    dr: c.from('discord_roles').select('*').order('priority',{ascending:false}),
+    ra: c.from('rulota_access').select('*').order('created',{ascending:false}).limit(600),
+    rw: c.from('rulota_week').select('*').order('week',{ascending:false}).limit(12),
+    nf: c.from('notifications').select('*').order('created',{ascending:false}).limit(200),
+    bl: c.from('blacklist').select('*').order('created',{ascending:false}),
+    nt: c.from('member_notes').select('*').order('created',{ascending:false}),
+    te: c.from('task_events').select('*').order('at')
+  };
+  const R = {};
+  await Promise.all(Object.entries(Q).map(async ([k, q]) => { R[k] = await q; }));
+  const {st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,ra,rw,nf,bl,nt,te} = R;
   const err=[st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,bl,nt,te].find(x=>x.error);
   if(err) throw new Error(err.error.message);
   S.factions=(fc.data||[]).map(f=>({tag:f.tag,name:f.name,slot:f.slot,color:f.color||'#8c9a93',own:f.is_own,relation:f.relation||'neutru',notes:f.notes||''}));
@@ -1210,10 +1215,17 @@ function avatar(m,cls='av'){
 const ROUTES={};
 function route(path,fn){ ROUTES[path]=fn; }
 function go(h){ if(location.hash===('#'+h)) render(); else location.hash=h; }
-let RENDER_KEEP=0;
+let RENDER_KEEP=0, LAST_VIEW='', TAB_SCROLL={};
 function render(){
   const h=(location.hash||'#dash').slice(1);
   const [base,arg]=h.split('/');
+  /* poziția în pagină se păstrează la orice re-randare pe aceeași pagină
+     (salvare, aprobare, schimbarea unei zile la rulotă, actualizare din altă sesiune).
+     Se sare sus doar când chiar schimbi pagina. */
+  const main=$('#main');
+  const sameView = LAST_VIEW===h;
+  const keep = RENDER_KEEP || (sameView && main ? main.scrollTop : 0);
+  const keepWin = sameView ? (window.scrollY||0) : 0;
   const m=me(); if(!m) return;
   const CIVIL_OK={afaceri:1,biz:1,cont:1};
   if(m.guest&&!CIVIL_OK[base]){ location.hash='afaceri'; return; }
@@ -1223,7 +1235,9 @@ function render(){
   $('#main').className = base==='darkweb' ? 'dw' : '';
   $('#main').innerHTML=fn(arg)||'';
   $$('.nav-i').forEach(n=>n.classList.toggle('on',n.dataset.r===base&&(!n.dataset.sub||n.dataset.sub===arg)));
-  if(RENDER_KEEP){ $('#main').scrollTop=RENDER_KEEP; RENDER_KEEP=0; } else $('#main').scrollTop=0;
+  RENDER_KEEP=0; LAST_VIEW=h;
+  if(main){ main.scrollTop=keep; }
+  if(keepWin) window.scrollTo(0,keepWin); else if(!sameView) window.scrollTo(0,0);
   bindAll();
   if(window.scheduleTree) scheduleTree();
 }
