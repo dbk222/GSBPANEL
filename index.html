@@ -1201,6 +1201,10 @@ async function runSync(){
       if(!boss&&k==='members') rows=rows.filter(r=>r.id===mid);  // RLS: doar rândul propriu
       // contractele libere se revendică prin funcția din baza de date, nu prin salvare
       if(!boss&&k==='dw_contracts') rows=rows.filter(r=>r.assigned_to===mid);
+      // acțiunile le scrie doar cine le gestionează; ceilalți trimit doar înscrierea lor
+      const actBoss = typeof canAction==='function' && canAction();
+      if(!actBoss&&k==='actions') rows=[];
+      if(!actBoss&&k==='action_participants') rows=rows.filter(r=>r.member_id===mid);
       if(!rows.length) continue;
       sent.push([k,rows]); rows.forEach(r=>{ if(typeof liveMarkOwn==='function') liveMarkOwn(r.id); });
       ops.push(c.from(k).upsert(rows));
@@ -4584,6 +4588,8 @@ function liveMap(){
     dw_contracts: {arr:'dwContracts',  map:dcIn},
     dw_laundry:   {arr:'dwLaundry',    map:dlIn},
     rulota_access:{arr:'rulotaAccess', map:raIn},
+    actions:      {arr:'actions',      map:acIn},
+    action_participants:{arr:'actionParts', map:apaIn},
     blacklist:    {arr:'blacklist',    map:blIn},
     logs:         {arr:'logs',         map:l=>({id:l.id,who:l.who,what:l.what,ts:l.ts})},
     member_notes: {arr:'notes',        map:n=>({id:n.id,memberId:n.member_id,text:n.text,by:n.by_name||'',created:n.created})},
