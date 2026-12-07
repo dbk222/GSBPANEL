@@ -429,6 +429,7 @@ label.f{display:block;font-size:11px;font-family:var(--mono);letter-spacing:.8px
 .brandmark.tag h1{font-size:16px;font-weight:700;text-align:center}
 .brandmark.tag p{text-align:center}
 .side-brand .logo{background:transparent;border:0}
+.nmlbl{font-size:10px;font-family:var(--mono);letter-spacing:1.1px;color:var(--txt-3);margin-bottom:6px}
 
 </style>
 </head>
@@ -672,7 +673,23 @@ function canViewProfile(t){
   return t.familie==='mica';
 }
 const LEADOPTS  = {'':'— membru —',lider:'Lider',colider:'Co-Lider',micalider:'Lider Familia Mică',syndicate:'Syndicate (acces total, ascuns din organigramă)'};
-const subs  = id => S.members.filter(m=>m.superiorId===id);
+const subs  = id => roster().filter(m=>m.superiorId===id);
+/* subordonații dintr-o anumită familie (secțiunea „structură pe subordonare") */
+/* Un task ține de toate săptămânile dintre ziua în care a fost dat și termen.
+   Altfel, unul dat duminică seara pentru săptămâna care începe luni dispărea a doua zi,
+   iar cel care l-a atribuit apărea restant. */
+/* cum numim starea curentă a unui membru, ca textele să fie corecte gramatical */
+function statusWord(st){
+  if(st==='inactiv')    return {gen:'inactivitate', art:'inactivitatea'};
+  if(st==='intarziere') return {gen:'întârziere',   art:'întârzierea'};
+  return {gen:'învoire', art:'învoirea'};
+}
+const taskFrom = t => weekOf(t.assigned || t.deadline || today());
+const taskTo   = t => weekOf(t.deadline || t.assigned || today());
+const taskIn   = (t,w) => taskFrom(t) <= w && w <= taskTo(t);
+/* rămas deschis după ce i-a trecut săptămâna */
+const taskRestant = (t,w) => taskTo(t) < w && t.status !== 'done';
+const subsOf = (id,fam) => subs(id).filter(m=>!fam||m.familie===fam);
 const initials = n => n.split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase();
 
 /* ---- RANK UP LOGIC ---- */
@@ -1128,7 +1145,15 @@ async function pushDiscord(memberId,silent){
       try{
         const {data,error}=await dbClient().functions.invoke('discord-push',{body:{memberId:id}});
         if(error) throw error;
-        if(data&&data.avertisment&&window.toast) toast(data.avertisment,1);
+        if(data&&data.error) throw new Error(data.error);
+        if(data&&data.blocate&&typeof modal==='function'){
+          /* altfel schimbarea rămâne doar în panel și o răstoarnă prima sincronizare */
+          modal('Discord nu a acceptat schimbarea',
+            `<div class="note warn"><b>${data.blocate} roluri au fost refuzate de Discord</b>
+             <div class="dim" style="font-size:12.5px;margin-top:4px">${esc(data.avertisment||'')}</div></div>
+             <div class="dim" style="font-size:12.5px;margin-top:10px">Până se rezolvă, Discordul rămâne cu rolul vechi,
+             iar la următoarea sincronizare panelul va reveni la el.</div>`,[{label:'Am înțeles'}]);
+        }
         else if(!silent&&data&&(data.adaugate||data.scoase)&&window.toast)
           toast('Discord actualizat: '+data.adaugate+' roluri puse, '+data.scoase+' scoase');
       }catch(e){ if(window.toast) toast('Rolurile nu s-au putut aplica pe Discord: '+(e.message||e),1); }
@@ -1297,8 +1322,8 @@ route('dash',()=>{
   const el=R.filter(eligible), kick=R.filter(proposedKick);
   const pend=S.requests.filter(r=>r.status==='pending'), pres=S.reservations.filter(r=>r.status==='pending');
   const mySubs=subs(m.id), wk=weekStart();
-  const myTasks=S.tasks.filter(t=>t.memberId===m.id&&t.week===wk);
-  const noTask=roster().filter(x=>subs(x.id).length).filter(x=>!S.tasks.some(t=>t.byId===x.id&&t.week===wk));
+  const myTasks=S.tasks.filter(t=>t.memberId===m.id&&(taskIn(t,wk)||taskRestant(t,wk)));
+  const noTask=roster().filter(x=>subs(x.id).length).filter(x=>!S.tasks.some(t=>t.byId===x.id&&taskIn(t,wk)));
 
   /* ---- amenzile mele ---- */
   const myFines=(m.fines||[]).slice(), unpaid=unpaidFines(m), dat=unpaidTotal(m);
@@ -1462,7 +1487,7 @@ route('mare',()=>{
 route('mica',()=>{
   const m=me(), lead=isLead(m)||isMicaLead(m);
   const mica=roster().filter(x=>x.familie==='mica');
-  const sups=roster().filter(x=>x.familie==='mare'&&subs(x.id).length);
+  const sups=roster().filter(x=>x.familie==='mare'&&subsOf(x.id,'mica').length);
   const orphans=mica.filter(x=>!x.superiorId||!byId(x.superiorId));
   return H('Familia Mică','Organigramă · Subordonare')+P(`
   <div class="sec-h"><h3>Ierarhie — ${mica.length} membri</h3><div class="sp"></div>
@@ -1478,8 +1503,8 @@ route('mica',()=>{
   <div class="hr"></div>
   <div class="sec-h"><h3>Structură pe subordonare</h3><div class="sp"></div><span class="dim" style="font-size:12px">grupați după superiorul din Familia Mare</span></div>
   <div class="tree"><div class="sq">
-  ${sups.map(s=>`<div class="sqcol"><div class="sqh">${avatar(s)}<b>${esc(s.nume)}</b><span class="tag g">${esc(rank(s).name)}</span></div>
-    <div class="sqkids">${subs(s.id).map(k=>nodeCard(k,false,true)).join('')}</div></div>`).join('')}
+  ${sups.map(s=>`<div class="sqcol"><div class="sqh">${avatar(s)}<b>${esc(s.nume)}</b><span class="tag g">${esc(rank(s).name)}</span><div class="sp" style="flex:1"></div><span class="dim mono" style="font-size:10.5px">${subsOf(s.id,'mica').length}</span></div>
+    <div class="sqkids">${subsOf(s.id,'mica').map(k=>nodeCard(k,false,true)).join('')}</div></div>`).join('')}
   ${orphans.length?`<div class="sqcol" style="border-color:rgba(255,77,94,.3)"><div class="sqh"><b>Fără superior</b><span class="tag r">${orphans.length}</span></div>
     <div class="sqkids">${orphans.map(k=>nodeCard(k,false,true)).join('')}</div></div>`:''}
   </div></div>`);
@@ -1564,7 +1589,7 @@ route('membru',(id)=>{
         <dt>Zile rămase</dt><dd>${dl===null?'—':dl<=0?'<span class="tag g">0 — eligibil</span>':dl}</dd>
         <dt>Perioadă grad</dt><dd>${rank(m).days} zile ${m.warns?`<span class="dim">+${m.warns*S.settings.warnPenaltyDays} (warns)</span>`:''}</dd>
         <dt>Status</dt><dd>${statusTag(m)} ${m.statusUntil?`<span class="dim mono">până ${roDate(m.statusUntil)}</span>`:''}
-          ${lead&&m.status&&m.status!=='activ'?`<button class="btn d sm" style="margin-left:6px;padding:1px 7px" data-act="clrstatus" data-id="${m.id}" title="Readu membrul la status Activ">Anulează învoirea</button>`:''}</dd>
+          ${lead&&m.status&&m.status!=='activ'?`<button class="btn d sm" style="margin-left:6px;padding:1px 7px" data-act="clrstatus" data-id="${m.id}" title="Readu membrul la status Activ">Anulează ${statusWord(m.status).art}</button>`:''}</dd>
       </dl></div>
     <div class="card" style="padding:18px"><div class="sec-h"><h3>Subordonare</h3></div>
       ${sup?`<label class="f">Superior direct</label><div class="li clk" data-go="membru/${sup.id}">${avatar(sup)}<div class="sp"><b>${esc(sup.nume)}</b><small>${esc(rank(sup).name)}</small></div>→</div>`:''}
@@ -1572,6 +1597,7 @@ route('membru',(id)=>{
       ${!sup&&!kids.length?'<div class="empty">Fără superior și fără subordonați.</div>':''}
       ${lead||isMicaLead(u)?`<button class="btn p sm" style="width:100%;justify-content:center;margin-top:8px" data-act="assignsubs" data-id="${m.id}">+ Atribuie subordonați din Familia Mică</button>`:''}
       ${lead?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:6px" data-act="setsup" data-id="${m.id}">Schimbă superiorul direct</button>`:''}
+      ${lead&&m.discord?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:6px" data-act="dcheck" data-id="${m.id}">${ICO('refresh',13)} Verifică rolurile pe Discord</button>`:''}
     </div>
   </div>
   <div class="hr"></div>
@@ -1865,12 +1891,13 @@ route('rulota',()=>{
 route('taskuri',()=>{
   const u=me(), lead=anyLead(u), wk=weekStart();
   const weeks=[...new Set(S.tasks.map(t=>t.week))].sort().reverse();
-  const cur=S.tasks.filter(t=>t.week===wk);
+  const cur=S.tasks.filter(t=>taskIn(t,wk));
+  const restante=S.tasks.filter(t=>taskRestant(t,wk));          // rămase deschise din săptămânile trecute
   const sups=roster().filter(x=>subs(x.id).length);
-  const restanti=sups.filter(x=>!S.tasks.some(t=>t.byId===x.id&&t.week===wk));
-  const lateM=roster().filter(m=>S.tasks.some(t=>t.memberId===m.id&&t.week===wk&&t.status==='late'));
+  const restanti=sups.filter(x=>!S.tasks.some(t=>t.byId===x.id&&taskIn(t,wk)));
+  const lateM=roster().filter(m=>S.tasks.some(t=>t.memberId===m.id&&t.status==='late'));
   const mySubs=subs(u.id);
-  return H('Task-uri săptămânale','Săptămâna '+roDate(wk))+P(`
+  return H('Task-uri săptămânale','Săptămâna '+weekLabel(wk))+P(`
   ${lead?`<div class="sec-h"><div class="sp"></div><button class="btn p sm" data-act="newtask">+ Atribuie task (oricui)</button></div>`
     :subs(u.id).length?`<div class="sec-h"><div class="sp"></div><span class="dim" style="font-size:12px">poți atribui task-uri doar subordonaților tăi</span><button class="btn p sm" data-act="newtask">+ Atribuie task</button></div>`:''}
   <div class="grid g4" style="margin-bottom:18px">
@@ -1880,12 +1907,15 @@ route('taskuri',()=>{
     <div class="stat"><div class="k">Superiori restanți</div><div class="v" style="color:var(--amber)">${restanti.length}</div><div class="d">nu au atribuit duminică</div></div>
   </div>
   ${mySubs.length?`<div class="sec-h"><h3>Subordonații mei</h3><div class="sp"></div><button class="btn p sm" data-act="newtask">+ Atribuie task</button></div>
-    ${mySubs.map(k=>{const kt=S.tasks.filter(t=>t.memberId===k.id&&t.week===wk);
+    ${mySubs.map(k=>{const kt=S.tasks.filter(t=>t.memberId===k.id&&taskIn(t,wk));
       return `<div class="li">${avatar(k)}<div class="sp"><b>${esc(k.nume)}</b><small>${esc(rank(k).name)} · ${kt.length} task(uri) săptămâna asta</small></div>
       ${kt.length?`<span class="tag ${kt.every(t=>t.status==='done')?'g':kt.some(t=>t.status==='late')?'r':'b'}">${kt.filter(t=>t.status==='done').length}/${kt.length}</span>`:'<span class="tag r">fără task</span>'}
       <button class="btn sm" data-act="newtask" data-id="${k.id}">+ Task</button></div>`}).join('')}<div class="hr"></div>`:''}
   ${restanti.length&&lead?`<div class="sec-h"><h3 style="color:var(--amber)">Superiori care nu au atribuit task-uri</h3></div>
     ${restanti.map(x=>`<div class="li" style="border-color:rgba(255,180,61,.28)">${avatar(x)}<div class="sp"><b>${esc(x.nume)}</b><small>${subs(x.id).length} membri în subordine · termen: duminică seara</small></div><span class="tag a">restant</span><button class="btn sm" data-go="membru/${x.id}">Profil</button></div>`).join('')}<div class="hr"></div>`:''}
+  ${restante.length?`<div class="sec-h"><h3>Rămase din săptămânile trecute</h3><div class="sp"></div>
+      <span class="tag a">${restante.length}</span></div>
+    ${restante.map(taskRow).join('')}<div class="hr"></div>`:''}
   ${lateM.length?`<div class="sec-h"><h3 style="color:var(--red)">Membri cu task-uri nefinalizate la termen</h3></div>
     ${lateM.map(x=>`<div class="li" style="border-color:rgba(255,77,94,.28)">${avatar(x)}<div class="sp"><b>${esc(x.nume)}</b><small>${S.tasks.filter(t=>t.memberId===x.id&&t.status==='late').length} task(uri) depășite</small></div>${isLead(u)?`<button class="btn d sm" data-act="warn" data-id="${x.id}">+ Warn</button>`:''}<button class="btn sm" data-go="membru/${x.id}">Profil</button></div>`).join('')}<div class="hr"></div>`:''}
   <div class="sec-h"><h3>Toate task-urile</h3><div class="sp"></div>
@@ -2034,6 +2064,75 @@ ACT.sanct=d=>{ const m=byId(d.id);
   [{label:'Anulează'},{label:'Aplică',cls:'p',fn:()=>{ const mo=$('#sm').value.trim(); if(!mo){toast('Motivul e obligatoriu.',1);return false;} addSanction(m,$('#st').value,mo); toast('Sancțiune aplicată'); render(); }}]);};
 ACT.palette=()=>palOpen();
 
+/* ---- DISCORD: diagnostic și sincronizare pentru un singur membru ---- */
+ACT.dcheck=async d=>{
+  const m=byId(d.id); if(!m) return;
+  if(!isLead(me())) return toast('Doar conducerea poate verifica rolurile.',1);
+  toast('Verific pe Discord…');
+  let r;
+  try{ const res=await dbClient().functions.invoke('discord-push',{body:{mode:'check',memberId:m.id}});
+       if(res.error) throw res.error; r=res.data; }
+  catch(e){ return toast('Nu am putut verifica: '+(e.message||e),1); }
+  if(r.error) return toast(r.error,1);
+  if(r.fara_discord) return modal('Discord — '+m.nume,'<div class="empty">Membrul nu are cont de Discord legat. Se leagă singur, la primul login în panel.</div>',[{label:'Închide'}]);
+  if(r.pe_server===false) return modal('Discord — '+m.nume,'<div class="note warn"><b>Contul nu este pe serverul de Discord</b><div class="dim" style="font-size:12.5px;margin-top:4px">Fie a ieșit de pe server, fie contul legat în panel nu e al lui.</div></div>',[{label:'Închide'}]);
+
+  const fam=f=>f==='mare'?'Familia Mare':'Familia Mică';
+  const dif=r.diferit;
+  const lista=(t,arr,cls)=>arr&&arr.length?`<div style="margin-top:9px"><label class="f">${t}</label>
+    <div class="flex wrap" style="gap:5px">${arr.map(x=>`<span class="tag ${cls||''}">${esc(x)}</span>`).join('')}</div></div>`:'';
+  const body=`
+    <div class="grid g2" style="gap:12px">
+      <div class="card" style="padding:14px"><div class="nmlbl">ÎN PANEL</div>
+        <b style="font-size:15px">${esc(r.panel.grad)}</b>
+        <div class="dim" style="font-size:12.5px">${fam(r.panel.familie)}${r.panel.coordonator?' · Coordonator':''}</div></div>
+      <div class="card" style="padding:14px;${dif?'border-color:rgba(255,180,61,.45)':''}"><div class="nmlbl">PE DISCORD</div>
+        ${r.discord?`<b style="font-size:15px">${esc(r.discord.grad)}</b>
+          <div class="dim" style="font-size:12.5px">${fam(r.discord.familie)}${r.discord.coordonator?' · Coordonator':''}</div>
+          ${r.discord.doar_rol_de_familie?'<div class="dim" style="font-size:11.5px;margin-top:4px">are doar rol de familie, fără grad</div>':''}`
+         :'<b style="color:var(--amber)">Niciun rol de facțiune</b>'}</div>
+    </div>
+    ${r.conflict_familii?`<div class="note warn" style="margin-top:12px"><b>Are două roluri de familie în același timp</b>
+      <div class="dim" style="font-size:12.5px;margin-top:4px">${r.conflict_familii.map(esc).join(' și ')} — panelul îl ia pe cel cu prioritatea mai mare.
+      Scoate-l pe cel vechi de pe Discord, sau apasă „Trimite pe Discord" mai jos și îl scoate panelul.</div></div>`:''}
+    ${dif?`<div class="note warn" style="margin-top:12px"><b>Panelul și Discordul nu spun același lucru</b>
+      <div class="dim" style="font-size:12.5px;margin-top:4px">La următoarea sincronizare sau la următorul login al lui, panelul se ia după Discord. Alege mai jos care dintre ele are dreptate.</div></div>`:''}
+    ${lista('Roluri de facțiune pe Discord',r.roluri_mapate)}
+    ${lista('Panelul ar adăuga',r.de_adaugat,'g')}
+    ${lista('Panelul ar scoate',r.de_scos,'r')}
+    ${r.ierarhie&&r.ierarhie.roluri_peste_bot&&r.ierarhie.roluri_peste_bot.length?
+      `<div class="note warn" style="margin-top:12px"><b>Botul nu poate opera aceste roluri</b>
+       <div class="dim" style="font-size:12.5px;margin-top:4px">${r.ierarhie.roluri_peste_bot.map(esc).join(', ')} sunt deasupra rolului botului.
+       În Discord: Server Settings → Roles, urcă rolul botului deasupra lor.</div></div>`:''}`;
+  modal('Discord — '+esc(m.nume),body,[
+    {label:'Închide'},
+    {label:'Preia de pe Discord',fn:()=>{ ACT.dpull({id:m.id}); }},
+    {label:'Trimite pe Discord',cls:'p',fn:()=>{ ACT.dpushone({id:m.id}); }}
+  ]);
+};
+ACT.dpull=async d=>{
+  const m=byId(d.id);
+  try{
+    const {data,error}=await dbClient().functions.invoke('discord-push',{body:{mode:'pull',memberId:m.id}});
+    if(error) throw error; if(data.error) return toast(data.error,1);
+    Object.assign(m,{familie:data.aplicat.familie,coordonator:!!data.aplicat.coordonator},
+      data.aplicat.lvl!==undefined?{lvl:data.aplicat.lvl}:{});
+    toast(m.nume+' a fost preluat de pe Discord'); render();
+  }catch(e){ toast('Eroare: '+(e.message||e),1); }
+};
+ACT.dpushone=async d=>{
+  const m=byId(d.id);
+  toast('Trimit pe Discord…');
+  try{
+    const {data,error}=await dbClient().functions.invoke('discord-push',{body:{memberId:m.id}});
+    if(error) throw error; if(data.error) return toast(data.error,1);
+    if(data.blocate) modal('Discord a refuzat',`<div class="note warn"><b>${data.blocate} roluri nu au putut fi aplicate</b>
+      <div class="dim" style="font-size:12.5px;margin-top:4px">${esc(data.avertisment||'')}</div></div>`,[{label:'Am înțeles'}]);
+    else toast('Discord actualizat: '+data.adaugate+' puse, '+data.scoase+' scoase');
+    render();
+  }catch(e){ toast('Eroare: '+(e.message||e),1); }
+};
+
 /* ---- NOTIFICĂRI ---- */
 ACT.notifs=()=>{
   const list=myNotifs();
@@ -2105,26 +2204,48 @@ function memberForm(m={}){ const fam=m.familie||'mare';
       <div class="sp"><b style="font-weight:500">Coordonator</b></div></label></div>
     <div class="fld"><label class="f">Superior direct</label><select class="in" id="f_sup"><option value="">— niciunul —</option>${memberOpts(m.superiorId,x=>x.id!==m.id)}</select></div>
   </div>`; }
+/* la schimbarea familiei reîncărcăm gradele, păstrându-l pe cel curent dacă există și acolo */
+function famSwitch(o){
+  const f=$('#f_fam',o), l=$('#f_lvl',o); if(!f||!l) return;
+  f.onchange=()=>{ const rs=ranks(f.value), cur=+l.value;
+    const keep=rs.some(r=>r.lvl===cur)?cur:rs[rs.length-1].lvl;
+    l.innerHTML=rs.map(r=>`<option value="${r.lvl}" ${r.lvl===keep?'selected':''}>${esc(r.name)}</option>`).join('');
+    if(keep!==cur) toast('Familia aleasă nu are gradul anterior — a fost pus '+rs.find(r=>r.lvl===keep).name+'.',1);
+  };
+}
 function readForm(){ return {coordonator:$('#f_coord')?$('#f_coord').checked:false,cnp:$('#f_cnp').value?+$('#f_cnp').value:null,nume:$('#f_nume').value.trim(),telefon:$('#f_tel').value.trim(),varsta:+$('#f_var').value,iban:$('#f_iban').value.trim(),
   callSign:$('#f_cs').value.trim(),alias:$('#f_al').value.trim(),familie:$('#f_fam').value,lvl:+$('#f_lvl').value,
   dataIntrare:dVal('#f_di')||today(),lastRankUp:dVal('#f_ru')||today(),discord:$('#f_dc').value.trim(),superiorId:$('#f_sup').value||null}; }
-function csTaken(cs,id){ return cs && S.members.some(m=>m.callSign===cs&&m.id!==id); }
+/* Un call sign e ocupat doar de un membru activ. Dacă îl ținea cineva scos din facțiune,
+   i se eliberează automat, ca să nu rămână blocat la nesfârșit. */
+function csTaken(cs,id){ return !!cs && roster().some(m=>m.callSign===cs&&m.id!==id); }
+function csFree(cs,id){
+  if(!cs) return;
+  const vechi=exMembers().filter(m=>m.callSign===cs&&m.id!==id);
+  vechi.forEach(m=>{ m.callSign=''; log(`Call Sign ${cs} eliberat de la ${m.nume} (fost membru)`); });
+  return vechi.length;
+}
 
 ACT.newmember=d=>{ modal('Adaugă membru',memberForm({familie:d.fam||'mare'}),
   [{label:'Anulează'},{label:'Adaugă',cls:'p',fn:()=>{ const v=readForm(); if(!v.nume){toast('Numele e obligatoriu.',1);return false;}
-    if(csTaken(v.callSign)){toast('Call Sign deja folosit.',1);return false;}
+    if(csTaken(v.callSign)){toast('Call Sign deja folosit de un membru activ.',1);return false;}
+    csFree(v.callSign);
     const bl=blEntry('mafia',v.cnp);
     if(bl){ toast('CNP-ul '+v.cnp+' este pe blacklistul facțiunii'+(bl.motiv?' — '+bl.motiv:'')+'.',1); return false; }
     const m=Object.assign({id:uid('m'),warns:0,status:'activ',statusUntil:null,fines:[],sanctions:[]},v);
     S.members.push(m); log(`Membru adăugat: ${m.nume} (${rank(m).name})`); save(); toast('Membru adăugat'); render(); }}],
-  o=>{ $('#f_fam',o).onchange=e=>{ const f=e.target.value; $('#f_lvl',o).innerHTML=ranks(f).map(r=>`<option value="${r.lvl}">${esc(r.name)}</option>`).join(''); }; });};
+  o=>famSwitch(o)); };
 ACT.edit=d=>{ const m=byId(d.id); modal('Editează — '+m.nume,memberForm(m),
-  [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const v=readForm(); if(csTaken(v.callSign,m.id)){toast('Call Sign deja folosit.',1);return false;}
+  [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const v=readForm(); if(csTaken(v.callSign,m.id)){toast('Call Sign deja folosit de un membru activ.',1);return false;}
+    csFree(v.callSign,m.id);
     const old={fam:m.familie,lvl:m.lvl,coord:!!m.coordonator};
     Object.assign(m,v); log(`Date modificate: ${m.nume}`); save();
-    if(old.fam!==m.familie||old.lvl!==m.lvl||old.coord!==!!m.coordonator) pushDiscord(m.id);
+    const schimbat = old.fam!==m.familie||old.lvl!==m.lvl||old.coord!==!!m.coordonator;
+    if(schimbat&&m.discord) pushDiscord(m.id);
+    else if(schimbat&&!m.discord&&old.fam!==m.familie)
+      toast('Mutat în '+(m.familie==='mare'?'Familia Mare':'Familia Mică')+'. Nu are Discord legat, deci rolul de acolo rămâne neschimbat.',1);
     toast('Salvat'); render(); }}],
-  o=>{ $('#f_fam',o).onchange=e=>{ const f=e.target.value; $('#f_lvl',o).innerHTML=ranks(f).map(r=>`<option value="${r.lvl}">${esc(r.name)}</option>`).join(''); }; });};
+  o=>famSwitch(o)); };
 ACT.del=d=>{ const m=byId(d.id); confirmBox('Șterge membru',`<b>${esc(m.nume)}</b> va fi eliminat definitiv din facțiune. Subordonații lui rămân fără superior.`,
   ()=>{ S.members=S.members.filter(x=>x.id!==m.id); S.members.forEach(x=>{if(x.superiorId===m.id)x.superiorId=null});
     S.tasks=S.tasks.filter(t=>t.memberId!==m.id&&t.byId!==m.id); S.requests=S.requests.filter(r=>r.memberId!==m.id);
@@ -2133,7 +2254,8 @@ ACT.del=d=>{ const m=byId(d.id); confirmBox('Șterge membru',`<b>${esc(m.nume)}<
 ACT.setcs=d=>{ const m=byId(d.id);
   modal('Identitate — '+m.nume,`<div class="fld"><label class="f">Call Sign (unic)</label><input class="in" id="cs" value="${esc(m.callSign||'')}"></div>
   <div class="fld"><label class="f">Nume ilegal (poreclă)</label><input class="in" id="al" value="${esc(m.alias||'')}"></div>`,
-  [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const cs=$('#cs').value.trim(); if(csTaken(cs,m.id)){toast('Call Sign deja alocat.',1);return false;}
+  [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const cs=$('#cs').value.trim(); if(csTaken(cs,m.id)){toast('Call Sign deja alocat unui membru activ.',1);return false;}
+    if(csFree(cs,m.id)) toast('Call Sign-ul era la un fost membru — a fost eliberat.');
     m.callSign=cs; m.alias=$('#al').value.trim(); log(`Call Sign/alias actualizat: ${m.nume} (${cs})`); save(); render(); }}]);};
 ACT.alias=d=>{ const m=byId(d.id);
   modal('Numele meu ilegal',`<div class="fld"><label class="f">Poreclă (nume ilegal)</label><input class="in" id="al" value="${esc(m.alias||'')}"></div>
@@ -2181,12 +2303,14 @@ ACT.reqdel=d=>{ const r=S.requests.find(x=>x.id===d.rid); if(!r) return;
 
 /* readucere manuală la Activ (anulare învoire/inactivitate) */
 ACT.clrstatus=d=>{ const m=byId(d.id); if(!m) return;
-  if(!isLead(me())) return toast('Doar conducerea poate anula o învoire.',1);
-  confirmBox('Anulează învoirea',`<b>${esc(m.nume)}</b> revine la status <b>Activ</b>. Cererile aprobate pentru perioada curentă vor fi închise.`,
+  const et=statusWord(m.status);
+  if(!isLead(me())) return toast('Doar conducerea poate anula o '+et.gen+'.',1);
+  confirmBox('Anulează '+et.art,`<b>${esc(m.nume)}</b> revine la status <b>Activ</b>. Cererile aprobate pentru perioada curentă vor fi închise.`,
   ()=>{ S.requests.forEach(r=>{ if(r.memberId===m.id&&r.status==='approved'&&r.tip!=='intarziere'&&r.to>=today()){
         r.status='rejected'; r.rejectReason='anulată de conducere'; r.by=me().nume; } });
     m.status='activ'; m.statusUntil=null;
-    log(`Învoire anulată: ${m.nume} → Activ`); save(); toast(m.nume+' este din nou Activ'); render(); },1);};
+    log(`${et.gen[0].toUpperCase()+et.gen.slice(1)} anulată: ${m.nume} → Activ`); save();
+    toast(m.nume+' este din nou Activ'); render(); },1);};
 
 /* notite conducere */
 ACT.noteadd=d=>{ const m=byId(d.id);
@@ -2354,7 +2478,7 @@ ACT.newtask=d=>{ const u=me();
   <div class="fld"><label class="f">Descrierea task-ului</label><textarea class="in" id="td" placeholder="Ex: 5 runde de contrabandă + raport"></textarea></div>
   <div class="fld"><label class="f">Termen limită</label>${dInput('tdl',`${dAdd(weekStart(),6)}`)}</div>`,
   [{label:'Anulează'},{label:'Atribuie',cls:'p',fn:()=>{ const ds=$('#td').value.trim(); if(!ds){toast('Descrierea e obligatorie.',1);return false;}
-    S.tasks.unshift({id:uid('t'),memberId:$('#tm').value,byId:u.id,desc:ds,assigned:today(),deadline:dVal('#tdl')||dAdd(today(),7),status:'nou',week:weekStart()});
+    S.tasks.unshift({id:uid('t'),memberId:$('#tm').value,byId:u.id,desc:ds,assigned:today(),deadline:dVal('#tdl')||dAdd(today(),7),status:'nou',week:weekOf(dVal('#tdl')||dAdd(today(),7))});
     const tgt=$('#tm').value;
     notify(tgt,'task','Ți-a fost atribuit un task nou',ds,'taskuri');
     log(`Task atribuit lui ${byId(tgt).nume}`); save(); toast('Task atribuit'); render(); }}]);};
