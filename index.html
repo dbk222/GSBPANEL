@@ -431,6 +431,11 @@ label.f{display:block;font-size:11px;font-family:var(--mono);letter-spacing:.8px
 .side-brand .logo{background:transparent;border:0}
 .nmlbl{font-size:10px;font-family:var(--mono);letter-spacing:1.1px;color:var(--txt-3);margin-bottom:6px}
 
+/* acțiuni */
+.li.off{opacity:.45}
+.li.off b{text-decoration:line-through}
+.btn[disabled]{opacity:.4;cursor:not-allowed}
+
 </style>
 </head>
 <body>
@@ -628,7 +633,8 @@ const DEF_RANKS_MICA = [
 
 const S = {
   settings:{ guildId:'', autoRank:true, laundryResetAt:null, warnPenaltyDays:7, warnLimit:3, ranksMare:DEF_RANKS_MARE, ranksMica:DEF_RANKS_MICA, factionName:'Green Street Bloods', tag:'GSB' },
-  members:[], requests:[], rulota:{}, rulotaWeeks:{}, reservations:[], rulotaAccess:[], notifs:[], tasks:[], logs:[], factions:[],
+  members:[], requests:[], rulota:{}, rulotaWeeks:{}, reservations:[], rulotaAccess:[], notifs:[],
+  actions:[], actionParts:[], tasks:[], logs:[], factions:[],
   biz:[], employees:[], applications:[], empRequests:[], shifts:[], transactions:[],
   dwContracts:[], dwStock:{}, dwMoves:[], dwLaundry:[], profiles:[], profile:null, droles:[],
   blacklist:[], notes:[], taskEvents:[],
@@ -678,6 +684,65 @@ const subs  = id => roster().filter(m=>m.superiorId===id);
 /* Un task ține de toate săptămânile dintre ziua în care a fost dat și termen.
    Altfel, unul dat duminică seara pentru săptămâna care începe luni dispărea a doua zi,
    iar cel care l-a atribuit apărea restant. */
+/* ---- ACȚIUNI (Farm / Jaf / Patrulă) ---- */
+const ATIP={farm:{t:'Farm',ic:'leaf',c:'g'},jaf:{t:'Jaf',ic:'target',c:'r'},patrula:{t:'Patrulă',ic:'shield',c:'b'}};
+const ASTAT={programat:{t:'Programată',c:'a'},activ:{t:'În desfășurare',c:'g'},finalizat:{t:'Finalizată',c:''}};
+/* coordonatorii, liderii și co-liderii gestionează acțiunile */
+const canAction = u => { u=u||me(); return !!u && (isLead(u)||isMicaLead(u)||!!u.coordonator); };
+/* o acțiune programată devine deschisă abia la ora stabilită */
+const actStarted = a => !!a && new Date(a.startAt).getTime() <= Date.now();
+const actOpen    = a => !!a && a.status!=='finalizat' && actStarted(a);
+const actParts   = id => (S.actionParts||[]).filter(p=>p.actionId===id&&!p.removed);
+const actAll     = id => (S.actionParts||[]).filter(p=>p.actionId===id);
+const actJoined  = (id,mid) => (S.actionParts||[]).some(p=>p.actionId===id&&p.memberId===(mid||(me()||{}).id)&&!p.removed);
+const actLive    = () => (S.actions||[]).filter(a=>a.status!=='finalizat')
+  .sort((a,b)=>new Date(a.startAt)-new Date(b.startAt));
+const actDone    = () => (S.actions||[]).filter(a=>a.status==='finalizat')
+  .sort((a,b)=>new Date(b.finishedAt||b.startAt)-new Date(a.finishedAt||a.startAt));
+/* câte acțiuni a făcut un membru, pe tipuri — se numără doar cele finalizate */
+function actStats(mid,from){
+  const out={total:0,farm:0,jaf:0,patrula:0};
+  (S.actionParts||[]).forEach(p=>{
+    if(p.memberId!==mid||p.removed) return;
+    const a=(S.actions||[]).find(x=>x.id===p.actionId);
+    if(!a||a.status!=='finalizat') return;
+    if(from&&String(a.finishedAt||a.startAt).slice(0,10)<from) return;
+    out.total++; if(out[a.tip]!==undefined) out[a.tip]++;
+  });
+  return out;
+}
+/* Statistici permanente, de la intrarea în facțiune: nu se resetează niciodată,
+   nu sunt afectate de promovări, retrogradări sau de mutarea între familii. */
+function lifeStats(m){
+  if(!m) return null;
+  const a=actStats(m.id);
+  return {
+    intrare:m.dataIntrare,
+    zile:Math.max(0,dDiff(m.dataIntrare,today())),
+    taskuri:S.tasks.filter(t=>t.memberId===m.id&&t.status==='done').length,
+    taskuriTot:S.tasks.filter(t=>t.memberId===m.id).length,
+    contracte:S.dwContracts.filter(c=>c.assignedTo===m.id&&c.status==='finalizat').length,
+    contracteEsuate:S.dwContracts.filter(c=>c.assignedTo===m.id&&c.status==='esuat').length,
+    actiuni:a.total, farm:a.farm, jaf:a.jaf, patrula:a.patrula,
+    invoiri:S.requests.filter(r=>r.memberId===m.id&&r.status==='approved'&&(r.tip==='invoire'||r.tip==='inactivitate')).length,
+    amenzi:(m.fines||[]).length,
+    amenziSuma:(m.fines||[]).reduce((x,f)=>x+(+f.suma||0),0),
+    rulota:S.reservations.filter(r=>r.memberId===m.id&&r.status==='approved').length
+  };
+}
+
+/* data și ora, pentru acțiuni */
+const roDT = iso => { if(!iso) return '—'; const d=new Date(iso); if(isNaN(d)) return '—';
+  return roDate(isoLocal(d))+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); };
+const hhmmOf = iso => { const d=new Date(iso); return isNaN(d)?'':String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); };
+/* cât mai e până la pornire */
+function untilStart(a){
+  const ms=new Date(a.startAt).getTime()-Date.now();
+  if(ms<=0) return '';
+  const h=Math.floor(ms/36e5), m=Math.floor(ms%36e5/6e4);
+  return h?`${h}h ${m}m`:`${m}m`;
+}
+
 /* cum numim starea curentă a unui membru, ca textele să fie corecte gramatical */
 function statusWord(st){
   if(st==='inactiv')    return {gen:'inactivitate', art:'inactivitatea'};
@@ -861,6 +926,11 @@ function schedWhy(w){
 
 /* registru acces rulotă (familie / alte mafii) */
 const facDays = (tag,w) => { const d=daysOf(w||curWeek()); return DAYKEYS.filter(k=>d[k].dest==='alte'&&d[k].faction===tag); };
+/* rezervările țin de săptămâna în care au fost cerute — altfel totalurile
+   cumulau istoricul și arătau cereri „în așteptare" din săptămânile trecute */
+const rzWeek = r => r.week || weekOf(r.created);
+const rzOfWeek = (w) => S.reservations.filter(r=>rzWeek(r)===(w||curWeek()));
+const rzDay = (k,w) => rzOfWeek(w).filter(r=>r.day===k);
 const accFor = k => (S.rulotaAccess||[]).filter(a=>a.day===k&&a.week===weekStart());
 const fac = tag => S.factions.find(f=>f.tag===tag) || null;
 
@@ -938,8 +1008,8 @@ const mOut = m => ({id:m.id,cnp:m.cnp??null,nume:m.nume,familie:m.familie,lvl:m.
   fines:m.fines||[],sanctions:m.sanctions||[],note:m.note||null,coordonator:!!m.coordonator,active:m.active!==false});
 const rqIn = r => ({id:r.id,memberId:r.member_id,tip:r.tip,from:r.from_date,to:r.to_date,durata:r.durata,motiv:r.motiv||'',status:r.status,by:r.decided_by,rejectReason:r.reject_reason,created:r.created});
 const rqOut= r => ({id:r.id,member_id:r.memberId,tip:r.tip,from_date:r.from,to_date:r.to,durata:r.durata??null,motiv:r.motiv||null,status:r.status,decided_by:r.by||null,reject_reason:r.rejectReason||null,created:r.created});
-const rzIn = r => ({id:r.id,memberId:r.member_id,day:r.day,qty:r.qty,drug:r.drug||'joint',status:r.status,by:r.decided_by,created:r.created});
-const rzOut= r => ({id:r.id,member_id:r.memberId,day:r.day,qty:r.qty,drug:r.drug||'joint',status:r.status,decided_by:r.by||null,created:r.created});
+const rzIn = r => ({id:r.id,memberId:r.member_id,day:r.day,qty:r.qty,drug:r.drug||'joint',status:r.status,by:r.decided_by,created:r.created,week:r.week||null});
+const rzOut= r => ({id:r.id,member_id:r.memberId,day:r.day,qty:r.qty,drug:r.drug||'joint',status:r.status,decided_by:r.by||null,created:r.created,week:r.week||weekOf(r.created)});
 const tkIn = t => ({id:t.id,memberId:t.member_id,byId:t.by_id,desc:t.descr,assigned:t.assigned,deadline:t.deadline,status:t.status,week:t.week,receivedBy:t.received_by,receivedAt:t.received_at});
 const tkOut= t => ({id:t.id,member_id:t.memberId,by_id:t.byId||null,descr:t.desc,assigned:t.assigned,deadline:t.deadline,status:t.status,week:t.week,received_by:t.receivedBy||null,received_at:t.receivedAt||null});
 
@@ -974,6 +1044,16 @@ const raIn = a => ({id:a.id,day:a.day,week:a.week||'',memberId:a.member_id,kind:
 const raOut= a => ({id:a.id,day:a.day,week:a.week||null,member_id:a.memberId||null,kind:a.kind||'familie',
   faction_tag:a.faction||null,target_name:a.targetName||null,target_cnp:a.targetCnp||null,drug:a.drug||'joint',
   qty:a.qty||0,note:a.note||null,created:a.created});
+const acIn = a => ({id:a.id,titlu:a.titlu,tip:a.tip||'farm',mod:a.mod||'imediat',startAt:a.start_at,
+  status:a.status||'activ',createdBy:a.created_by,createdByName:a.created_by_name||'',
+  finishedAt:a.finished_at||null,finishedBy:a.finished_by||'',note:a.note||'',created:a.created});
+const acOut= a => ({id:a.id,titlu:a.titlu,tip:a.tip||'farm',mod:a.mod||'imediat',start_at:a.startAt,
+  status:a.status||'activ',created_by:a.createdBy||null,created_by_name:a.createdByName||null,
+  finished_at:a.finishedAt||null,finished_by:a.finishedBy||null,note:a.note||null,created:a.created});
+const apaIn = p => ({id:p.id,actionId:p.action_id,memberId:p.member_id,joinedAt:p.joined_at,
+  removed:!!p.removed,removedBy:p.removed_by||''});
+const apaOut= p => ({id:p.id,action_id:p.actionId,member_id:p.memberId,joined_at:p.joinedAt,
+  removed:!!p.removed,removed_by:p.removedBy||null});
 const blIn = b => ({id:b.id,scope:b.scope,cnp:b.cnp,nume:b.nume||'',motiv:b.motiv||'',by:b.by_name||'',active:b.active,created:b.created});
 const blOut= b => ({id:b.id,scope:b.scope,cnp:b.cnp??null,nume:b.nume||null,motiv:b.motiv||null,by_name:b.by||null,active:b.active!==false,created:b.created});
 
@@ -1005,6 +1085,8 @@ async function dbLoadAll(){
     dr: c.from('discord_roles').select('*').order('priority',{ascending:false}),
     ra: c.from('rulota_access').select('*').order('created',{ascending:false}).limit(600),
     rw: c.from('rulota_week').select('*').order('week',{ascending:false}).limit(12),
+    ac: c.from('actions').select('*').order('start_at',{ascending:false}).limit(300),
+    apa: c.from('action_participants').select('*').limit(4000),
     nf: c.from('notifications').select('*').order('created',{ascending:false}).limit(200),
     bl: c.from('blacklist').select('*').order('created',{ascending:false}),
     nt: c.from('member_notes').select('*').order('created',{ascending:false}),
@@ -1012,7 +1094,7 @@ async function dbLoadAll(){
   };
   const R = {};
   await Promise.all(Object.entries(Q).map(async ([k, q]) => { R[k] = await q; }));
-  const {st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,ra,rw,nf,bl,nt,te} = R;
+  const {st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,ra,rw,nf,bl,nt,te,ac,apa} = R;
   const err=[st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,bl,nt,te].find(x=>x.error);
   if(err) throw new Error(err.error.message);
   S.factions=(fc.data||[]).map(f=>({tag:f.tag,name:f.name,slot:f.slot,color:f.color||'#8c9a93',own:f.is_own,relation:f.relation||'neutru',notes:f.notes||''}));
@@ -1023,6 +1105,8 @@ async function dbLoadAll(){
   S.requests=(rq.data||[]).map(rqIn);
   S.reservations=(rz.data||[]).map(rzIn);
   S.rulotaAccess=(ra&&ra.data||[]).map(raIn);
+  S.actions=((ac&&ac.data)||[]).map(acIn);
+  S.actionParts=((apa&&apa.data)||[]).map(apaIn);
   S.rulotaWeeks={}; ((rw&&rw.data)||[]).forEach(w=>{ S.rulotaWeeks[w.week]={week:w.week,days:w.days||{},configured:!!w.configured,by:w.by_name||'',at:w.updated_at}; });
   // dacă săptămâna curentă n-are program salvat, se preia vechea configurație globală (nemarcată ca stabilită)
   if(!S.rulotaWeeks[weekStart()] && Object.keys(S.rulota).length)
@@ -1068,7 +1152,9 @@ function outTables(){
     blacklist:    S.blacklist.map(blOut),
     dw_contracts: S.dwContracts.map(dcOut),
     dw_laundry:   S.dwLaundry.map(dlOut),
-    rulota_access:(S.rulotaAccess||[]).map(raOut)
+    rulota_access:(S.rulotaAccess||[]).map(raOut),
+    actions:(S.actions||[]).map(acOut),
+    action_participants:(S.actionParts||[]).map(apaOut)
   };
 }
 let SNAP={}, CFGSNAP={};
@@ -1606,6 +1692,7 @@ route('membru',(id)=>{
     <div class="tab" data-t="sanct">Sancțiuni (${m.sanctions.length})</div>
     <div class="tab" data-t="tasks">Task-uri (${tks.length})</div>
     <div class="tab" data-t="cereri">Cereri (${reqs.length})</div>
+    <div class="tab" data-t="cariera">Carieră</div>
     <div class="tab" data-t="contracte">Istoric contracte (${contractStats(m.id).total})</div>
     ${seeNotes?`<div class="tab" data-t="notite">Notițe conducere (${notes.length})</div>`:''}
   </div>
@@ -1613,6 +1700,36 @@ route('membru',(id)=>{
     ${m.fines.length?`<div class="flex" style="justify-content:flex-end;padding:6px 13px"><span class="dim">Total: </span><b class="mono" style="color:var(--red)">${money(m.fines.reduce((a,b)=>a+b.suma,0))}</b></div>`:''}</div>
   <div id="ptab-sanct" style="display:none">${m.sanctions.length?m.sanctions.map(s=>`<div class="li"><span class="tag ${s.tip==='Faction Warn'?'r':'a'}">${esc(s.tip)}</span><div class="sp"><b>${esc(s.motiv)}</b><small>acordată de ${esc(s.by)}</small></div><span class="mono dim" style="font-size:11.5px">${roDate(s.date)}</span>
     ${isLead(u)?`<button class="btn d sm" data-act="rmsanct" data-id="${m.id}" data-sid="${s.id}" title="Șterge din istoric">${ICO('trash',13)}</button>`:''}</div>`).join(''):'<div class="empty">Nicio sancțiune.</div>'}</div>
+  <div id="ptab-cariera" style="display:none">${(()=>{ const L=lifeStats(m); return `
+    <div class="note"><b>Statistici permanente</b>
+      <div class="dim" style="font-size:12.5px;margin-top:3px">Toată activitatea de la intrarea în facțiune. Nu se resetează săptămânal și nu se pierde la schimbarea gradului sau a familiei.</div></div>
+    <div class="grid g4" style="margin-bottom:12px">
+      <div class="stat acc"><div class="k">În facțiune din</div><div class="v" style="font-size:17px">${roDate(L.intrare)}</div><div class="d">${L.zile} zile</div></div>
+      <div class="stat"><div class="k">Task-uri finalizate</div><div class="v" style="color:var(--g)">${L.taskuri}</div><div class="d">din ${L.taskuriTot} primite</div></div>
+      <div class="stat"><div class="k">Contracte finalizate</div><div class="v" style="color:var(--g)">${L.contracte}</div><div class="d">${L.contracteEsuate} eșuate</div></div>
+      <div class="stat"><div class="k">Acțiuni (total)</div><div class="v" style="color:var(--g)">${L.actiuni}</div><div class="d">participări confirmate</div></div>
+    </div>
+    <div class="grid g4" style="margin-bottom:12px">
+      <div class="stat"><div class="k">${ICO('leaf',12)} Farm</div><div class="v">${L.farm}</div></div>
+      <div class="stat"><div class="k">${ICO('target',12)} Jaf</div><div class="v">${L.jaf}</div></div>
+      <div class="stat"><div class="k">${ICO('shield',12)} Patrulă</div><div class="v">${L.patrula}</div></div>
+      <div class="stat"><div class="k">Rezervări rulotă</div><div class="v">${L.rulota}</div><div class="d">aprobate</div></div>
+    </div>
+    <div class="grid g2">
+      <div class="stat"><div class="k">Învoiri și inactivități</div><div class="v" style="color:var(--amber)">${L.invoiri}</div><div class="d">aprobate de la intrare</div></div>
+      <div class="stat"><div class="k">Amenzi primite</div><div class="v" style="color:${L.amenzi?'var(--red)':'inherit'}">${L.amenzi}</div><div class="d">${money(L.amenziSuma)} în total</div></div>
+    </div>
+    <div class="hr"></div>
+    <div class="sec-h"><h3>Acțiuni la care a participat</h3></div>
+    ${(()=>{ const list=(S.actionParts||[]).filter(p=>p.memberId===m.id&&!p.removed)
+        .map(p=>({p,a:(S.actions||[]).find(x=>x.id===p.actionId)}))
+        .filter(x=>x.a&&x.a.status==='finalizat')
+        .sort((x,y)=>new Date(y.a.finishedAt||y.a.startAt)-new Date(x.a.finishedAt||x.a.startAt));
+      return list.length?list.slice(0,25).map(({p,a})=>{const t=ATIP[a.tip]||ATIP.farm;
+        return `<div class="li"><span class="dico">${ICO(t.ic,14)}</span>
+          <div class="sp"><b>${esc(a.titlu)}</b><small>${t.t} · ${roDT(a.startAt)} · s-a înscris la ${roDT(p.joinedAt)}</small></div>
+          <span class="tag g">${t.t}</span></div>`}).join('')
+        :'<div class="empty">Nicio acțiune încheiată încă.</div>';})()}`;})()}</div>
   <div id="ptab-contracte" style="display:none">${(()=>{ const cs=contractStats(m.id);
     return `<div class="grid g4" style="margin-bottom:12px">
       <div class="stat"><div class="k">Total contracte</div><div class="v">${cs.total}</div><div class="d">încheiate</div></div>
@@ -1753,7 +1870,7 @@ route('cereri',()=>{
 route('rulota',()=>{
   const u=me(), lead=isLead(u);
   const CW=curWeek(), NW=nextWeekStart();
-  const pend=S.reservations.filter(r=>r.status==='pending');
+  const pend=rzOfWeek(CW).filter(r=>r.status==='pending');
   const dayNm=k=>(DAYS.find(x=>x[0]===k)||[,k])[1];
   const cfgNext=isConfigured(NW), cfgCur=isConfigured(CW);
 
@@ -1780,7 +1897,7 @@ route('rulota',()=>{
   const grid=(W,editable)=>`<div class="cal">${DAYS.map(([k,nm])=>{
     const d=dayCfg(k,W), de=DESTS[d.dest], dt=dayDateOf(k,W);
     const isCur=W===CW;
-    const rz=isCur?S.reservations.filter(r=>r.day===k):[];
+    const rz=isCur?rzDay(k,CW):[];
     const tot=rz.reduce((a,b)=>a+b.qty,0), appr=rz.filter(r=>r.status==='approved').reduce((a,b)=>a+b.qty,0);
     const f=fac(d.faction), acc=isCur?accFor(k):[];
     const accList = `
@@ -1827,7 +1944,7 @@ route('rulota',()=>{
   /* ---- cards azi / mâine ---- */
   const focusCard=(k,titlu,hl)=>{
     const d=dayCfg(k,CW), de=DESTS[d.dest];
-    const rz=S.reservations.filter(r=>r.day===k);
+    const rz=rzDay(k,CW);
     const ap=rz.filter(r=>r.status==='approved').reduce((a,b)=>a+b.qty,0);
     const pe=rz.filter(r=>r.status==='pending').reduce((a,b)=>a+b.qty,0);
     const f=fac(d.faction);
@@ -1879,11 +1996,11 @@ route('rulota',()=>{
   <div class="hr"></div>
   <div class="sec-h"><h3>Total săptămână curentă</h3></div>
   <div class="grid g4" style="margin-bottom:14px">${Object.entries(DRUGS).map(([key,o])=>{
-    const ap=S.reservations.filter(r=>r.drug===key&&r.status==='approved').reduce((a,b)=>a+b.qty,0);
-    const pe=S.reservations.filter(r=>r.drug===key&&r.status==='pending').reduce((a,b)=>a+b.qty,0);
+    const ap=rzOfWeek(CW).filter(r=>r.drug===key&&r.status==='approved').reduce((a,b)=>a+b.qty,0);
+    const pe=rzOfWeek(CW).filter(r=>r.drug===key&&r.status==='pending').reduce((a,b)=>a+b.qty,0);
     return `<div class="stat"><div class="k">${drugIco(key)} ${o.t}</div><div class="v" style="color:var(--g)">${ap}</div><div class="d">${pe} în așteptare</div></div>`}).join('')}</div>
-  <div class="grid g3"><div class="stat"><div class="k">Cereri totale</div><div class="v">${S.reservations.length}</div></div>
-  <div class="stat acc"><div class="k">Cantitate aprobată</div><div class="v">${S.reservations.filter(r=>r.status==='approved').reduce((a,b)=>a+b.qty,0)}</div></div>
+  <div class="grid g3"><div class="stat"><div class="k">Cereri săptămâna asta</div><div class="v">${rzOfWeek(CW).length}</div></div>
+  <div class="stat acc"><div class="k">Cantitate aprobată</div><div class="v">${rzOfWeek(CW).filter(r=>r.status==='approved').reduce((a,b)=>a+b.qty,0)}</div></div>
   <div class="stat"><div class="k">Acces dat (săptămâna asta)</div><div class="v">${(S.rulotaAccess||[]).filter(a=>a.week===CW).length}</div></div></div>`);
 });
 
@@ -2420,11 +2537,11 @@ ACT.schedcopy=d=>{ const w=d.week||nextWeekStart(), src=d.src||curWeek();
 ACT.newrz=d=>{ const u=me();
   modal('Rezervare rulotă — '+DAYS.find(x=>x[0]===d.day)[1],`
     <div class="fld"><label class="f">Membru</label><select class="in" id="zm">${memberOpts(u.id)}</select></div>
-    <div class="fld"><label class="f">Tip marfă</label><select class="in" id="zd">${Object.entries(DRUGS).map(([k,o])=>`<option value="${k}">${drugIco(key)} ${o.t}</option>`).join('')}</select></div>
+    <div class="fld"><label class="f">Tip marfă</label><select class="in" id="zd">${Object.entries(DRUGS).map(([k,o])=>`<option value="${k}">${o.t}</option>`).join('')}</select></div>
     <div class="fld"><label class="f">Cantitate</label><input class="in" id="zq" type="number" min="1" value="100"></div>`,
   [{label:'Anulează'},{label:'Trimite cererea',cls:'p',fn:()=>{ const q=+$('#zq').value; if(!q||q<1){toast('Cantitate invalidă.',1);return false;}
     const dg=$('#zd').value;
-    S.reservations.unshift({id:uid(),memberId:$('#zm').value,day:d.day,qty:q,drug:dg,status:'pending',created:today()});
+    S.reservations.unshift({id:uid(),memberId:$('#zm').value,day:d.day,qty:q,drug:dg,status:'pending',created:today(),week:curWeek()});
     log(`Rezervare rulotă: ${byId($('#zm').value).nume} — ${q} x ${DRUGS[dg].t} (${d.day})`); save(); toast('Rezervare trimisă'); render(); }}]);};
 
 /* registru acces rulotă (zile de familie / alte mafii) */
@@ -2434,7 +2551,7 @@ ACT.newacc=d=>{ const u=me(), cfg=dayCfg(d.day), f=fac(cfg.faction);
     <div class="grid g2">
       <div class="fld"><label class="f">Nume persoană</label><input class="in" id="a_n" placeholder="Nume Prenume"></div>
       <div class="fld"><label class="f">CNP</label><input class="in" id="a_c" placeholder="12345"></div>
-      <div class="fld"><label class="f">Tip marfă</label><select class="in" id="a_d">${Object.entries(DRUGS).map(([k,o])=>`<option value="${k}">${drugIco(key)} ${o.t}</option>`).join('')}</select></div>
+      <div class="fld"><label class="f">Tip marfă</label><select class="in" id="a_d">${Object.entries(DRUGS).map(([k,o])=>`<option value="${k}">${o.t}</option>`).join('')}</select></div>
       <div class="fld"><label class="f">Cantitate</label><input class="in" id="a_q" type="number" min="1" value="50"></div>
     </div>
     <div class="fld"><label class="f">Observații (opțional)</label><input class="in" id="a_o" placeholder="ex: livrat la depozit"></div>`,
@@ -3662,127 +3779,449 @@ ACT.facdel=d=>{ const f=fac(d.tag);
 
 </script>
 <script>
-/* ===== STATISTICI — activitate în timp, nu doar cifre de moment ===== */
+/* ===== ACȚIUNI — Farm / Jaf / Patrulă ===== */
 
-let STWEEKS=8;
+let ATAB = 'active';          // active | istoric
+let AOPEN = '';               // acțiunea deschisă din istoric
+let AFAM = 'mare';            // familia afișată în lista de participanți
+
+/* un rând de participant */
+function partRow(p, a, canEdit) {
+  const m = byId(p.memberId);
+  if (!m) return '';
+  return `<div class="li ${p.removed ? 'off' : ''}">${avatar(m)}
+    <div class="sp"><b>${esc(m.nume)}</b>
+      <small>${esc(rank(m).name)} · ${m.familie === 'mare' ? 'Familia Mare' : 'Familia Mică'} ·
+        s-a înscris la <span class="mono">${roDT(p.joinedAt)}</span>${p.removed ? ' · <span style="color:var(--red)">scos din listă</span>' : ''}</small></div>
+    ${canEdit && a.status !== 'finalizat'
+      ? (p.removed
+        ? `<button class="btn sm" data-act="apback" data-pid="${p.id}">Pune la loc</button>`
+        : `<button class="btn d sm" data-act="apout" data-pid="${p.id}" title="Nu a fost prezent">Scoate</button>`)
+      : ''}</div>`;
+}
+
+/* lista de participanți, pe familii */
+function partList(a, canEdit) {
+  const all = actAll(a.id);
+  const fam = f => all.filter(p => (byId(p.memberId) || {}).familie === f);
+  const list = fam(AFAM);
+  const n = f => fam(f).filter(p => !p.removed).length;
+  return `<div class="tabs" style="margin-bottom:10px">
+      <div class="tab ${AFAM === 'mare' ? 'on' : ''}" data-act="afam" data-f="mare">Familia Mare (${n('mare')})</div>
+      <div class="tab ${AFAM === 'mica' ? 'on' : ''}" data-act="afam" data-f="mica">Familia Mică (${n('mica')})</div>
+    </div>
+    ${list.length ? list.sort((x, y) => new Date(x.joinedAt) - new Date(y.joinedAt)).map(p => partRow(p, a, canEdit)).join('')
+      : '<div class="empty">Niciun participant din această familie.</div>'}`;
+}
+
+/* cardul unei acțiuni în curs */
+function actionCard(a, boss) {
+  const u = me(), t = ATIP[a.tip] || ATIP.farm, st = ASTAT[a.status] || ASTAT.activ;
+  const parts = actParts(a.id), joined = actJoined(a.id);
+  const deschis = actOpen(a), astept = !actStarted(a);
+  return `<div class="card" style="padding:17px;${deschis ? 'border-color:rgba(30,240,138,.3)' : ''}">
+    <div class="flex" style="align-items:flex-start;gap:12px">
+      <span class="dico" style="width:34px;height:34px">${ICO(t.ic, 17)}</span>
+      <div style="flex:1;min-width:0">
+        <div class="flex" style="gap:7px;align-items:center">
+          <b style="font-size:15px">${esc(a.titlu)}</b>
+          <span class="tag ${t.c}">${t.t}</span>
+          <span class="tag ${st.c}">${st.t}</span>
+        </div>
+        <div class="dim" style="font-size:12.5px;margin-top:3px">
+          ${a.mod === 'programat' ? 'Programată pentru' : 'Pornită la'} <b class="mono">${roDT(a.startAt)}</b>
+          · creată de ${esc(a.createdByName || '—')}
+          ${astept ? ` · <span style="color:var(--amber)">începe în ${untilStart(a)}</span>` : ''}
+        </div>
+        ${a.note ? `<div class="dim" style="font-size:12.5px;margin-top:5px">${esc(a.note)}</div>` : ''}
+      </div>
+      <div style="text-align:right">
+        <div class="qnum" style="color:var(--g)">${parts.length}</div>
+        <div class="dim" style="font-size:10.5px">participanți</div>
+      </div>
+    </div>
+    <div class="flex" style="gap:7px;margin-top:13px;flex-wrap:wrap">
+      ${!u.guest ? (joined
+        ? `<button class="btn sm" data-act="aleave" data-id="${a.id}">${ICO('check', 13)} Ești înscris — renunță</button>`
+        : deschis
+          ? `<button class="btn p sm" data-act="ajoin" data-id="${a.id}">Participă</button>`
+          : `<button class="btn sm" disabled title="Se deschide la ora stabilită">Participă</button>`) : ''}
+      <button class="btn sm" data-act="aview" data-id="${a.id}">Vezi participanții</button>
+      <div class="sp" style="flex:1"></div>
+      ${boss ? `<button class="btn sm" data-act="aedit" data-id="${a.id}">Editează</button>
+        <button class="btn p sm" data-act="afinish" data-id="${a.id}">Finalizează</button>
+        <button class="btn d sm" data-act="adel" data-id="${a.id}">${ICO('trash', 13)}</button>` : ''}
+    </div>
+    ${AOPEN === a.id ? `<div class="hr" style="margin:14px 0 10px"></div>${partList(a, boss)}` : ''}
+  </div>`;
+}
+
+route('actiuni', () => {
+  const u = me(), boss = canAction(u);
+  const live = actLive(), done = actDone();
+  const mine = (S.actionParts || []).filter(p => p.memberId === u.id && !p.removed).length;
+  const st = actStats(u.id);
+
+  const istoric = () => done.length ? done.map(a => {
+    const t = ATIP[a.tip] || ATIP.farm, ps = actParts(a.id);
+    return `<div class="li clk" data-act="aview" data-id="${a.id}">
+      <span class="dico">${ICO(t.ic, 15)}</span>
+      <div class="sp"><b>${esc(a.titlu)}</b>
+        <small>${t.t} · ${esc(a.createdByName || '—')} · început ${roDT(a.startAt)} · încheiat ${roDT(a.finishedAt)}</small></div>
+      <span class="tag g">${ps.length} participanți</span>
+      ${canAction(u) ? `<button class="btn d sm" data-act="adel" data-id="${a.id}">${ICO('trash', 13)}</button>` : ''}</div>
+      ${AOPEN === a.id ? `<div class="card" style="padding:15px;margin:-4px 0 10px">${partList(a, false)}</div>` : ''}`;
+  }).join('') : '<div class="empty">Nicio acțiune încheiată încă.</div>';
+
+  return H('Acțiuni', 'Farm · Jaf · Patrulă') + P(`
+  <div class="grid g4" style="margin-bottom:18px">
+    <div class="stat acc"><div class="k">În desfășurare</div><div class="v">${live.filter(a => actOpen(a)).length}</div>
+      <div class="d">${live.filter(a => !actStarted(a)).length} programate</div></div>
+    <div class="stat"><div class="k">Acțiunile mele</div><div class="v" style="color:var(--g)">${st.total}</div>
+      <div class="d">încheiate, la care am fost</div></div>
+    <div class="stat"><div class="k">Farm / Jaf / Patrulă</div>
+      <div class="v" style="font-size:19px">${st.farm} / ${st.jaf} / ${st.patrula}</div><div class="d">istoricul meu</div></div>
+    <div class="stat"><div class="k">Total în facțiune</div><div class="v">${done.length}</div><div class="d">acțiuni încheiate</div></div>
+  </div>
+
+  <div class="tabs" style="margin-bottom:14px">
+    <div class="tab ${ATAB === 'active' ? 'on' : ''}" data-act="atab" data-t="active">Active și programate (${live.length})</div>
+    <div class="tab ${ATAB === 'istoric' ? 'on' : ''}" data-act="atab" data-t="istoric">Istoric (${done.length})</div>
+    <div class="sp" style="flex:1"></div>
+    ${boss ? `<button class="btn p sm" data-act="anew">+ Acțiune nouă</button>` : ''}
+  </div>
+
+  ${ATAB === 'active'
+      ? (live.length
+        ? `<div class="grid" style="gap:12px">${live.map(a => actionCard(a, boss)).join('')}</div>`
+        : `<div class="card" style="padding:34px;text-align:center">
+             <h3 style="font-size:15px;margin-bottom:8px">Nicio acțiune în desfășurare</h3>
+             <div class="muted" style="font-size:13px">${boss ? 'Creează una și membrii o văd imediat.' : 'Când conducerea pornește una, apare aici.'}</div>
+             ${boss ? '<button class="btn p" style="margin-top:14px" data-act="anew">+ Acțiune nouă</button>' : ''}</div>`)
+      : istoric()}`);
+});
+
+/* ---------- acțiuni ---------- */
+ACT.atab = d => { ATAB = d.t; AOPEN = ''; render(); };
+ACT.afam = d => { AFAM = d.f; render(); };
+ACT.aview = d => { AOPEN = AOPEN === d.id ? '' : d.id; render(); };
+
+function actionForm(a) {
+  const now = new Date(Date.now() + 30 * 60000);
+  const d = a || { tip: 'farm', mod: 'imediat', startAt: now.toISOString(), titlu: '', note: '' };
+  return `
+  <div class="fld"><label class="f">Titlul acțiunii</label>
+    <input class="in" id="a_t" value="${esc(d.titlu || '')}" placeholder="ex: Farm la ferma de nord"></div>
+  <div class="grid g2">
+    <div class="fld"><label class="f">Tipul acțiunii</label>
+      <select class="in" id="a_tip">${Object.entries(ATIP).map(([k, v]) => `<option value="${k}" ${d.tip === k ? 'selected' : ''}>${v.t}</option>`).join('')}</select></div>
+    <div class="fld"><label class="f">Pornire</label>
+      <select class="in" id="a_mod">
+        <option value="imediat" ${d.mod === 'imediat' ? 'selected' : ''}>Imediată</option>
+        <option value="programat" ${d.mod === 'programat' ? 'selected' : ''}>Programată</option></select></div>
+  </div>
+  <div class="grid g2" id="a_when" style="display:${d.mod === 'programat' ? 'grid' : 'none'}">
+    <div class="fld"><label class="f">Data începerii</label>${dInput('a_d', isoLocal(new Date(d.startAt)))}</div>
+    <div class="fld"><label class="f">Ora începerii</label>
+      <input class="in mono" id="a_h" value="${hhmmOf(d.startAt)}" placeholder="20:30" maxlength="5"></div>
+  </div>
+  <div class="fld"><label class="f">Detalii (opțional)</label>
+    <input class="in" id="a_note" value="${esc(d.note || '')}" placeholder="punct de întâlnire, ce să aducă…"></div>`;
+}
+function bindActionForm(o) {
+  const m = $('#a_mod', o);
+  m.onchange = () => { $('#a_when', o).style.display = m.value === 'programat' ? 'grid' : 'none'; };
+}
+function readActionForm() {
+  const titlu = $('#a_t').value.trim();
+  if (!titlu) { toast('Pune un titlu acțiunii.', 1); return null; }
+  const mod = $('#a_mod').value;
+  let start = new Date();
+  if (mod === 'programat') {
+    const zi = dVal('#a_d'), ora = ($('#a_h').value || '').trim();
+    if (!zi) { toast('Data de început nu e validă (zz/ll/aaaa).', 1); return null; }
+    const mm = ora.match(/^(\d{1,2}):(\d{2})$/);
+    if (!mm || +mm[1] > 23 || +mm[2] > 59) { toast('Ora nu e validă (ex: 20:30).', 1); return null; }
+    start = new Date(zi + 'T' + String(+mm[1]).padStart(2, '0') + ':' + mm[2] + ':00');
+  }
+  return { titlu, tip: $('#a_tip').value, mod, startAt: start.toISOString(), note: $('#a_note').value.trim() };
+}
+
+ACT.anew = () => {
+  if (!canAction()) return toast('Doar coordonatorii și conducerea creează acțiuni.', 1);
+  modal('Acțiune nouă', actionForm(), [{ label: 'Anulează' }, {
+    label: 'Creează', cls: 'p', fn: () => {
+      const v = readActionForm(); if (!v) return false;
+      const u = me();
+      const a = {
+        id: uid(), ...v, status: v.mod === 'programat' && new Date(v.startAt) > new Date() ? 'programat' : 'activ',
+        createdBy: u.id, createdByName: u.nume, finishedAt: null, finishedBy: '', created: new Date().toISOString()
+      };
+      S.actions.unshift(a);
+      log(`Acțiune creată: ${a.titlu} (${ATIP[a.tip].t}) — ${a.mod === 'programat' ? 'programată ' + roDT(a.startAt) : 'pornită acum'}`);
+      roster().forEach(x => { if (x.id !== u.id) notify(x.id, 'contract', 'Acțiune nouă: ' + a.titlu,
+        ATIP[a.tip].t + ' · ' + (a.mod === 'programat' ? 'începe ' + roDT(a.startAt) : 'a pornit acum'), 'actiuni'); });
+      save(); toast('Acțiune creată'); ATAB = 'active'; render();
+    }
+  }], bindActionForm);
+};
+
+ACT.aedit = d => {
+  const a = S.actions.find(x => x.id === d.id); if (!a) return;
+  if (!canAction()) return toast('Nu ai dreptul.', 1);
+  modal('Editează acțiunea', actionForm(a), [{ label: 'Anulează' }, {
+    label: 'Salvează', cls: 'p', fn: () => {
+      const v = readActionForm(); if (!v) return false;
+      Object.assign(a, v);
+      if (a.status !== 'finalizat') a.status = new Date(a.startAt) > new Date() ? 'programat' : 'activ';
+      log(`Acțiune modificată: ${a.titlu}`); save(); toast('Salvat'); render();
+    }
+  }], bindActionForm);
+};
+
+ACT.ajoin = d => {
+  const a = S.actions.find(x => x.id === d.id), u = me(); if (!a) return;
+  if (!actStarted(a)) return toast('Acțiunea începe la ' + roDT(a.startAt) + '.', 1);
+  if (a.status === 'finalizat') return toast('Acțiunea s-a încheiat.', 1);
+  const vechi = (S.actionParts || []).find(p => p.actionId === a.id && p.memberId === u.id);
+  if (vechi && !vechi.removed) return toast('Ești deja înscris.', 1);
+  if (vechi) { vechi.removed = false; vechi.removedBy = ''; vechi.joinedAt = new Date().toISOString(); }
+  else S.actionParts.push({ id: uid(), actionId: a.id, memberId: u.id, joinedAt: new Date().toISOString(), removed: false, removedBy: '' });
+  log(`Participare la acțiune: ${u.nume} → ${a.titlu}`);
+  save(); toast('Te-ai înscris la ' + a.titlu); render();
+};
+
+ACT.aleave = d => {
+  const a = S.actions.find(x => x.id === d.id), u = me();
+  const p = (S.actionParts || []).find(x => x.actionId === d.id && x.memberId === u.id && !x.removed);
+  if (!p) return;
+  if (a && a.status === 'finalizat') return toast('Acțiunea s-a încheiat.', 1);
+  confirmBox('Renunți la acțiune', `Ieși din lista de participanți la <b>${esc(a ? a.titlu : '')}</b>.`, () => {
+    S.actionParts = S.actionParts.filter(x => x.id !== p.id);
+    dbDel('action_participants', p.id);
+    log(`Retragere din acțiune: ${u.nume} → ${a ? a.titlu : ''}`);
+    save(); toast('Te-ai retras'); render();
+  }, 1);
+};
+
+ACT.apout = d => {
+  if (!canAction()) return toast('Nu ai dreptul.', 1);
+  const p = (S.actionParts || []).find(x => x.id === d.pid); if (!p) return;
+  p.removed = true; p.removedBy = me().nume;
+  const m = byId(p.memberId), a = S.actions.find(x => x.id === p.actionId);
+  log(`Scos din participanți: ${m ? m.nume : '—'} — ${a ? a.titlu : ''}`);
+  save(); toast('Scos din listă'); render();
+};
+ACT.apback = d => {
+  if (!canAction()) return toast('Nu ai dreptul.', 1);
+  const p = (S.actionParts || []).find(x => x.id === d.pid); if (!p) return;
+  p.removed = false; p.removedBy = '';
+  save(); toast('Pus la loc'); render();
+};
+
+ACT.afinish = d => {
+  const a = S.actions.find(x => x.id === d.id); if (!a) return;
+  if (!canAction()) return toast('Doar coordonatorii și conducerea finalizează acțiuni.', 1);
+  const ps = actParts(a.id);
+  confirmBox('Finalizează acțiunea',
+    `<b>${esc(a.titlu)}</b> se închide acum. Nimeni nu se mai poate înscrie.<br><br>
+     Vor fi trecuți în statistici <b>${ps.length}</b> participanți.
+     ${ps.length ? `<div class="dim" style="font-size:12.5px;margin-top:8px">${ps.map(p => esc((byId(p.memberId) || {}).nume || '—')).join(', ')}</div>` : ''}
+     <div class="dim" style="font-size:12px;margin-top:10px">Dacă mai ai de scos pe cineva, închide fereastra și folosește „Vezi participanții".</div>`,
+    () => {
+      a.status = 'finalizat'; a.finishedAt = new Date().toISOString(); a.finishedBy = me().nume;
+      log(`Acțiune finalizată: ${a.titlu} — ${ps.length} participanți`);
+      ps.forEach(p => notify(p.memberId, 'validare', 'Acțiune încheiată: ' + a.titlu,
+        ATIP[a.tip].t + ' · ai fost trecut în statistici', 'actiuni'));
+      save(); toast('Acțiune finalizată'); ATAB = 'istoric'; AOPEN = a.id; render();
+    });
+};
+
+ACT.adel = d => {
+  if (!isLead(me())) return toast('Doar Liderul și Co-Liderii pot șterge o acțiune.', 1);
+  const a = S.actions.find(x => x.id === d.id); if (!a) return;
+  confirmBox('Șterge acțiunea', `<b>${esc(a.titlu)}</b> și lista ei de participanți se șterg definitiv din istoric.`, () => {
+    (S.actionParts || []).filter(p => p.actionId === a.id).forEach(p => dbDel('action_participants', p.id));
+    S.actionParts = (S.actionParts || []).filter(p => p.actionId !== a.id);
+    S.actions = S.actions.filter(x => x.id !== a.id);
+    dbDel('actions', a.id);
+    log(`Acțiune ștearsă din istoric: ${a.titlu}`);
+    save(); toast('Ștearsă'); render();
+  }, 1);
+};
+
+/* acțiunile programate se deschid singure la ora lor */
+setInterval(() => {
+  if (!S.actions || !S.actions.length) return;
+  let schimbat = false;
+  S.actions.forEach(a => {
+    if (a.status === 'programat' && actStarted(a)) { a.status = 'activ'; schimbat = true; }
+  });
+  if (schimbat) { if (canAction()) save(); if (location.hash.slice(1).split('/')[0] === 'actiuni') render(); }
+}, 30000);
+
+</script>
+<script>
+/* ===== STATISTICI — activitate pe săptămâni, separat pe familii ===== */
+
+let STWEEKS = 8;
+let STFAM = 'mare';
 
 /* săptămânile recente, cea mai nouă prima */
-function lastWeeks(n){ const w=[], cur=weekStart(); for(let i=0;i<n;i++) w.push(dAdd(cur,-7*i)); return w; }
-const inWeek = (iso,w) => { if(!iso) return false; const d=String(iso).slice(0,10); return d>=w&&d<=dAdd(w,6); };
+function lastWeeks(n) { const w = [], cur = weekStart(); for (let i = 0; i < n; i++) w.push(dAdd(cur, -7 * i)); return w; }
+const inWeek = (iso, w) => { if (!iso) return false; const d = String(iso).slice(0, 10); return d >= w && d <= dAdd(w, 6); };
 
 /* activitatea unui membru într-o săptămână */
-function weekActivity(m,w){
-  const tk=S.tasks.filter(t=>t.memberId===m.id&&t.week===w);
-  const done=tk.filter(t=>t.status==='done').length;
-  const rz=S.reservations.filter(r=>r.memberId===m.id&&inWeek(r.created,w)).length;
-  const ct=S.dwContracts.filter(c=>c.assignedTo===m.id&&inWeek(c.finishedAt,w));
-  const fi=(m.fines||[]).filter(f=>inWeek(f.date,w)).length;
-  const rq=S.requests.filter(r=>r.memberId===m.id&&inWeek(r.created,w)&&r.tip!=='intarziere').length;
-  const lt=S.requests.filter(r=>r.memberId===m.id&&inWeek(r.created,w)&&r.tip==='intarziere').length;
-  const acc=(S.rulotaAccess||[]).filter(a=>a.memberId===m.id&&a.week===w).length;
-  const sc=done*3 + ct.filter(c=>c.status==='finalizat').length*4 + rz + acc - fi*2 - lt;
-  return {tasks:tk.length,done,rz,acc,fine:fi,req:rq,late:lt,
-          ctOk:ct.filter(c=>c.status==='finalizat').length,ctKo:ct.filter(c=>c.status==='esuat').length,
-          scor:Math.max(0,sc)};
+function weekActivity(m, w) {
+  const tk = S.tasks.filter(t => t.memberId === m.id && taskIn(t, w));
+  const done = tk.filter(t => t.status === 'done').length;
+  const ct = S.dwContracts.filter(c => c.assignedTo === m.id && inWeek(c.finishedAt, w));
+  const ctOk = ct.filter(c => c.status === 'finalizat').length;
+  const ctKo = ct.filter(c => c.status === 'esuat').length;
+  const fi = (m.fines || []).filter(f => inWeek(f.date, w));
+  const inv = S.requests.filter(r => r.memberId === m.id && r.status === 'approved'
+    && (r.tip === 'invoire' || r.tip === 'inactivitate') && inWeek(r.from, w)).length;
+  const rz = rzOfWeek(w).filter(r => r.memberId === m.id).length;
+  const acc = (S.rulotaAccess || []).filter(a => a.memberId === m.id && a.week === w).length;
+
+  /* acțiuni finalizate în săptămâna respectivă, la care a rămas în listă */
+  const act = { total: 0, farm: 0, jaf: 0, patrula: 0 };
+  (S.actionParts || []).forEach(p => {
+    if (p.memberId !== m.id || p.removed) return;
+    const a = (S.actions || []).find(x => x.id === p.actionId);
+    if (!a || a.status !== 'finalizat' || !inWeek(a.finishedAt || a.startAt, w)) return;
+    act.total++; if (act[a.tip] !== undefined) act[a.tip]++;
+  });
+
+  const scor = done * 3 + ctOk * 4 + act.total * 3 + rz + acc
+    - fi.reduce((s, f) => s + (f.paid ? 1 : 2), 0) - ctKo * 2;
+  return {
+    tasks: tk.length, done, ctOk, ctKo, fine: fi.length,
+    fineSuma: fi.reduce((s, f) => s + (+f.suma || 0), 0),
+    invoiri: inv, rz, acc, act, scor: Math.max(0, scor)
+  };
 }
 
 /* bară mică din caractere — fără bibliotecă de grafice */
-function spark(vals,max){
-  const mx=max||Math.max(1,...vals);
-  return `<span class="spark">${vals.map(v=>
-    `<i style="height:${Math.max(2,Math.round(v/mx*18))}px" title="${v}"></i>`).join('')}</span>`;
+function spark(vals, max) {
+  const mx = max || Math.max(1, ...vals);
+  return `<span class="spark">${vals.map(v =>
+    `<i style="height:${Math.max(2, Math.round(v / mx * 18))}px" title="${v}"></i>`).join('')}</span>`;
 }
 
-route('stats',()=>{
-  const u=me();
-  if(!isLead(u)&&!isMicaLead(u))
-    return H('Statistici','Acces restricționat')+P('<div class="empty">Doar conducerea vede statisticile.</div>');
+route('stats', () => {
+  const u = me();
+  if (!isLead(u) && !isMicaLead(u) && !u.coordonator)
+    return H('Statistici', 'Acces restricționat') + P('<div class="empty">Doar conducerea și coordonatorii văd statisticile.</div>');
 
-  const weeks=lastWeeks(STWEEKS).reverse();          // cronologic
-  const pool=roster().filter(m=>isLead(u)?true:m.familie==='mica');
+  /* Liderul Familiei Mici vede doar familia lui */
+  const poateMare = isLead(u) || u.familie === 'mare';
+  const fam = poateMare ? STFAM : 'mica';
 
-  /* tabel pe membru */
-  const rows=pool.map(m=>{
-    const per=weeks.map(w=>weekActivity(m,w));
-    const tot=per.reduce((a,b)=>({done:a.done+b.done,tasks:a.tasks+b.tasks,rz:a.rz+b.rz,
-      fine:a.fine+b.fine,late:a.late+b.late,ctOk:a.ctOk+b.ctOk,ctKo:a.ctKo+b.ctKo,scor:a.scor+b.scor}),
-      {done:0,tasks:0,rz:0,fine:0,late:0,ctOk:0,ctKo:0,scor:0});
-    const recent=per.slice(-3).reduce((a,b)=>a+b.scor,0);
-    const before=per.slice(0,-3).reduce((a,b)=>a+b.scor,0)/Math.max(1,per.length-3)*3;
-    const trend = before===0 ? (recent?1:0) : (recent-before)/before;
-    return {m,per,tot,recent,trend};
-  }).sort((a,b)=>b.tot.scor-a.tot.scor);
+  const weeks = lastWeeks(STWEEKS).reverse();            // cronologic
+  const pool = roster().filter(m => m.familie === fam);
 
-  const maxScor=Math.max(1,...rows.flatMap(r=>r.per.map(p=>p.scor)));
-  const stagn=rows.filter(r=>r.recent===0&&r.m.status==='activ');
-  const totW=weeks.map(w=>pool.reduce((a,m)=>a+weekActivity(m,w).scor,0));
+  const rows = pool.map(m => {
+    const per = weeks.map(w => weekActivity(m, w));
+    const tot = per.reduce((a, b) => ({
+      done: a.done + b.done, tasks: a.tasks + b.tasks, ctOk: a.ctOk + b.ctOk, ctKo: a.ctKo + b.ctKo,
+      fine: a.fine + b.fine, fineSuma: a.fineSuma + b.fineSuma, invoiri: a.invoiri + b.invoiri,
+      act: a.act + b.act.total, farm: a.farm + b.act.farm, jaf: a.jaf + b.act.jaf, patrula: a.patrula + b.act.patrula,
+      scor: a.scor + b.scor
+    }), { done: 0, tasks: 0, ctOk: 0, ctKo: 0, fine: 0, fineSuma: 0, invoiri: 0, act: 0, farm: 0, jaf: 0, patrula: 0, scor: 0 });
+    const recent = per.slice(-3).reduce((a, b) => a + b.scor, 0);
+    const before = per.slice(0, -3).reduce((a, b) => a + b.scor, 0) / Math.max(1, per.length - 3) * 3;
+    const trend = before === 0 ? (recent ? 1 : 0) : (recent - before) / before;
+    return { m, per, tot, recent, trend };
+  }).sort((a, b) => b.tot.scor - a.tot.scor);
 
-  /* conducta de rank-up */
-  const pipeline=roster().filter(m=>!rankLocked(m)).map(m=>({m,d:daysLeft(m)}))
-    .filter(x=>x.d!==null).sort((a,b)=>a.d-b.d);
-  const gata=pipeline.filter(x=>x.d<=0), saptamana=pipeline.filter(x=>x.d>0&&x.d<=7);
+  const maxScor = Math.max(1, ...rows.flatMap(r => r.per.map(p => p.scor)));
+  const stagn = rows.filter(r => r.recent === 0 && r.m.status === 'activ');
+  const totW = weeks.map(w => pool.reduce((a, m) => a + weekActivity(m, w).scor, 0));
+  const sum = k => rows.reduce((a, r) => a + r.tot[k], 0);
 
-  const wLabel=w=>roDate(w).slice(0,5);
+  const pipeline = pool.filter(m => !rankLocked(m)).map(m => ({ m, d: daysLeft(m) }))
+    .filter(x => x.d !== null).sort((a, b) => a.d - b.d);
+  const gata = pipeline.filter(x => x.d <= 0), saptamana = pipeline.filter(x => x.d > 0 && x.d <= 7);
+  const wLabel = w => roDate(w).slice(0, 5);
 
-  return H('Statistici','Activitate pe săptămâni')+P(`
+  return H('Statistici', 'Activitate pe săptămâni') + P(`
+  ${poateMare ? `<div class="tabs" style="margin-bottom:14px">
+    <div class="tab ${fam === 'mare' ? 'on' : ''}" data-act="stfam" data-f="mare">Familia Mare (${roster().filter(m => m.familie === 'mare').length})</div>
+    <div class="tab ${fam === 'mica' ? 'on' : ''}" data-act="stfam" data-f="mica">Familia Mică (${roster().filter(m => m.familie === 'mica').length})</div>
+  </div>` : ''}
+
   <div class="flex" style="gap:8px;margin-bottom:16px;align-items:center">
     <span class="dim" style="font-size:12px">Perioadă:</span>
-    ${[4,8,12].map(n=>`<button class="btn sm ${STWEEKS===n?'p':''}" data-act="stweeks" data-n="${n}">${n} săptămâni</button>`).join('')}
+    ${[4, 8, 12].map(n => `<button class="btn sm ${STWEEKS === n ? 'p' : ''}" data-act="stweeks" data-n="${n}">${n} săptămâni</button>`).join('')}
     <div class="sp" style="flex:1"></div>
-    ${isLead(u)?`<button class="btn sm" data-act="csvmembers">${ICO('download',13)} Membri CSV</button>
-      <button class="btn sm" data-act="csvreq">${ICO('download',13)} Cereri CSV</button>`:''}
+    ${isLead(u) ? `<button class="btn sm" data-act="csvmembers">${ICO('download', 13)} Membri CSV</button>
+      <button class="btn sm" data-act="csvreq">${ICO('download', 13)} Cereri CSV</button>` : ''}
   </div>
 
-  <div class="grid g4" style="margin-bottom:18px">
-    <div class="stat acc"><div class="k">Activitate totală</div><div class="v">${totW.reduce((a,b)=>a+b,0)}</div>
+  <div class="grid g4" style="margin-bottom:14px">
+    <div class="stat acc"><div class="k">Activitate totală</div><div class="v">${totW.reduce((a, b) => a + b, 0)}</div>
       <div class="d">${spark(totW)} ultimele ${STWEEKS} săpt.</div></div>
-    <div class="stat"><div class="k">Task-uri duse la capăt</div><div class="v" style="color:var(--g)">${rows.reduce((a,r)=>a+r.tot.done,0)}</div>
-      <div class="d">din ${rows.reduce((a,r)=>a+r.tot.tasks,0)} atribuite</div></div>
-    <div class="stat"><div class="k">Fără activitate (3 săpt.)</div><div class="v" style="color:${stagn.length?'var(--red)':'var(--g)'}">${stagn.length}</div>
-      <div class="d">${stagn.slice(0,2).map(r=>esc(r.m.nume.split(' ')[0])).join(', ')||'nimeni'}</div></div>
+    <div class="stat"><div class="k">Task-uri duse la capăt</div><div class="v" style="color:var(--g)">${sum('done')}</div>
+      <div class="d">din ${sum('tasks')} atribuite</div></div>
+    <div class="stat"><div class="k">Acțiuni (participări)</div><div class="v" style="color:var(--g)">${sum('act')}</div>
+      <div class="d">${sum('farm')} farm · ${sum('jaf')} jaf · ${sum('patrula')} patrulă</div></div>
+    <div class="stat"><div class="k">Fără activitate (3 săpt.)</div><div class="v" style="color:${stagn.length ? 'var(--red)' : 'var(--g)'}">${stagn.length}</div>
+      <div class="d">${stagn.slice(0, 2).map(r => esc(r.m.nume.split(' ')[0])).join(', ') || 'nimeni'}</div></div>
+  </div>
+  <div class="grid g4" style="margin-bottom:18px">
+    <div class="stat"><div class="k">Contracte finalizate</div><div class="v" style="color:var(--g)">${sum('ctOk')}</div>
+      <div class="d">${sum('ctKo')} eșuate</div></div>
+    <div class="stat"><div class="k">Amenzi</div><div class="v" style="color:${sum('fine') ? 'var(--red)' : 'inherit'}">${sum('fine')}</div>
+      <div class="d">${money(sum('fineSuma'))}</div></div>
+    <div class="stat"><div class="k">Învoiri aprobate</div><div class="v" style="color:var(--amber)">${sum('invoiri')}</div>
+      <div class="d">în perioada aleasă</div></div>
     <div class="stat"><div class="k">Eligibili rank up</div><div class="v" style="color:var(--g)">${gata.length}</div>
       <div class="d">${saptamana.length} în următoarele 7 zile</div></div>
   </div>
 
-  ${stagn.length?`<div class="note warn"><b>${ICO('alert',14)} ${stagn.length} membri fără nicio activitate în ultimele 3 săptămâni</b>
-    <div class="dim" style="font-size:12.5px;margin-top:5px">${stagn.map(r=>esc(r.m.nume)+' ('+esc(rank(r.m).name)+')').join(' · ')}</div></div>`:''}
+  ${stagn.length ? `<div class="note warn"><b>${ICO('alert', 14)} ${stagn.length} membri fără nicio activitate în ultimele 3 săptămâni</b>
+    <div class="dim" style="font-size:12.5px;margin-top:5px">${stagn.map(r => esc(r.m.nume) + ' (' + esc(rank(r.m).name) + ')').join(' · ')}</div></div>` : ''}
 
-  <div class="sec-h"><h3>Activitate pe membru</h3><div class="sp"></div>
-    <span class="dim" style="font-size:11.5px">scor = task-uri finalizate ×3 · contracte reușite ×4 · rezervări și livrări ×1 · amenzi −2 · întârzieri −1</span></div>
-  <div class="tblwrap"><table class="tbl"><thead><tr>
+  <div class="sec-h"><h3>Activitate pe membru — ${fam === 'mare' ? 'Familia Mare' : 'Familia Mică'}</h3><div class="sp"></div>
+    <span class="dim" style="font-size:11.5px">scor = task-uri ×3 · contracte reușite ×4 · acțiuni ×3 · rezervări și livrări ×1 · amenzi −2</span></div>
+  ${pool.length ? `<div class="tblwrap"><table class="tbl"><thead><tr>
     <th>Membru</th><th>Grad</th><th>Evoluție (${weeks.map(wLabel)[0]} → ${weeks.map(wLabel).slice(-1)[0]})</th>
-    <th>Scor</th><th>Task-uri</th><th>Contracte</th><th>Amenzi</th><th>Întârzieri</th><th>Tendință</th>
+    <th>Scor</th><th>Task-uri</th><th>Contracte</th><th>Acțiuni</th><th>F / J / P</th><th>Amenzi</th><th>Învoiri</th><th>Tendință</th>
   </tr></thead><tbody>
-  ${rows.map(r=>{
-    const tr=r.trend, ti=tr>.15?['var(--g)','arrowUp']:tr<-.15?['var(--red)','arrowDown']:['var(--txt-3)','minus'];
-    return `<tr class="clk" data-go="membru/${r.m.id}">
-      <td><b>${esc(r.m.nume)}</b>${r.m.status!=='activ'?` <span class="tag a">${esc((STATUS[r.m.status]||{}).t||'')}</span>`:''}</td>
+  ${rows.map(r => {
+      const tr = r.trend, ti = tr > .15 ? ['var(--g)', 'arrowUp'] : tr < -.15 ? ['var(--red)', 'arrowDown'] : ['var(--txt-3)', 'minus'];
+      return `<tr class="clk" data-go="membru/${r.m.id}">
+      <td><b>${esc(r.m.nume)}</b>${r.m.status !== 'activ' ? ` <span class="tag a">${esc((STATUS[r.m.status] || {}).t || '')}</span>` : ''}</td>
       <td class="dim">${esc(rank(r.m).name)}</td>
-      <td>${spark(r.per.map(p=>p.scor),maxScor)}</td>
+      <td>${spark(r.per.map(p => p.scor), maxScor)}</td>
       <td class="mono"><b>${r.tot.scor}</b></td>
       <td class="mono">${r.tot.done}/${r.tot.tasks}</td>
-      <td class="mono">${r.tot.ctOk}${r.tot.ctKo?` <span style="color:var(--red)">−${r.tot.ctKo}</span>`:''}</td>
-      <td class="mono" style="color:${r.tot.fine?'var(--red)':'inherit'}">${r.tot.fine}</td>
-      <td class="mono" style="color:${r.tot.late?'var(--amber)':'inherit'}">${r.tot.late}</td>
-      <td style="color:${ti[0]}">${ICO(ti[1],14)}</td></tr>`}).join('')}
-  </tbody></table></div>
+      <td class="mono">${r.tot.ctOk}${r.tot.ctKo ? ` <span style="color:var(--red)">−${r.tot.ctKo}</span>` : ''}</td>
+      <td class="mono"><b>${r.tot.act}</b></td>
+      <td class="mono dim" style="font-size:11.5px">${r.tot.farm} / ${r.tot.jaf} / ${r.tot.patrula}</td>
+      <td class="mono" style="color:${r.tot.fine ? 'var(--red)' : 'inherit'}">${r.tot.fine}</td>
+      <td class="mono" style="color:${r.tot.invoiri ? 'var(--amber)' : 'inherit'}">${r.tot.invoiri}</td>
+      <td style="color:${ti[0]}">${ICO(ti[1], 14)}</td></tr>`}).join('')}
+  </tbody></table></div>` : '<div class="empty">Nimeni în această familie.</div>'}
 
   <div class="hr"></div>
   <div class="sec-h"><h3>Conducta de rank-up</h3><div class="sp"></div>
     <span class="dim" style="font-size:12px">fără conducere și fără gradele care duc într-o funcție</span></div>
-  ${pipeline.length?`<div class="grid g2">
-    <div class="card" style="padding:16px"><div class="sec-h"><h3>Eligibili acum</h3><div class="sp"></div><span class="tag ${gata.length?'g':''}">${gata.length}</span></div>
-      ${gata.length?gata.map(x=>`<div class="li clk" data-go="membru/${x.m.id}">${avatar(x.m)}
-        <div class="sp"><b>${esc(x.m.nume)}</b><small>${esc(rank(x.m).name)} → ${esc((nextRank(x.m)||{}).name||'—')}</small></div>
-        <span class="tag g">de ${Math.abs(x.d)} zile</span></div>`).join(''):'<div class="empty">Niciunul.</div>'}</div>
-    <div class="card" style="padding:16px"><div class="sec-h"><h3>Urmează</h3><div class="sp"></div><span class="tag">${pipeline.filter(x=>x.d>0).length}</span></div>
-      ${pipeline.filter(x=>x.d>0).slice(0,8).map(x=>`<div class="li clk" data-go="membru/${x.m.id}">${avatar(x.m)}
+  ${pipeline.length ? `<div class="grid g2">
+    <div class="card" style="padding:16px"><div class="sec-h"><h3>Eligibili acum</h3><div class="sp"></div><span class="tag ${gata.length ? 'g' : ''}">${gata.length}</span></div>
+      ${gata.length ? gata.map(x => `<div class="li clk" data-go="membru/${x.m.id}">${avatar(x.m)}
+        <div class="sp"><b>${esc(x.m.nume)}</b><small>${esc(rank(x.m).name)} → ${esc((nextRank(x.m) || {}).name || '—')}</small></div>
+        <span class="tag g">de ${Math.abs(x.d)} zile</span></div>`).join('') : '<div class="empty">Niciunul.</div>'}</div>
+    <div class="card" style="padding:16px"><div class="sec-h"><h3>Urmează</h3><div class="sp"></div><span class="tag">${pipeline.filter(x => x.d > 0).length}</span></div>
+      ${pipeline.filter(x => x.d > 0).slice(0, 8).map(x => `<div class="li clk" data-go="membru/${x.m.id}">${avatar(x.m)}
         <div class="sp"><b>${esc(x.m.nume)}</b><small>${esc(rank(x.m).name)} · ${roDate(nextRankDate(x.m))}</small></div>
-        <span class="mono dim">${x.d} zile</span></div>`).join('')||'<div class="empty">—</div>'}</div>
-  </div>`:'<div class="empty">Nimeni în conductă.</div>'}`);
+        <span class="mono dim">${x.d} zile</span></div>`).join('') || '<div class="empty">—</div>'}</div>
+  </div>` : '<div class="empty">Nimeni în conductă.</div>'}`);
 });
 
-ACT.stweeks=d=>{ STWEEKS=+d.n||8; render(); };
+ACT.stweeks = d => { STWEEKS = +d.n || 8; render(); };
+ACT.stfam = d => { STFAM = d.f; render(); };
 
 </script>
 <script>
@@ -4466,9 +4905,10 @@ const NAV=[
   {grp:'Management',mafia:1},
   {r:'rankup',ic:'trending',t:'Rank Up & Warn',badge:()=>S.members.filter(eligible).length,mafia:1},
   {r:'cereri',ic:'mail',t:'Învoiri & Întârzieri',badge:()=>S.requests.filter(r=>r.status==='pending').length,hot:1,mafia:1},
-  {r:'rulota',ic:'truck',t:'Rulotă',badge:()=>S.reservations.filter(r=>r.status==='pending').length,hot:1,mafia:1},
+  {r:'rulota',ic:'truck',t:'Rulotă',badge:()=>S.reservations.filter(r=>r.status==='pending'&&weekOf(r.created)===weekStart()).length,hot:1,mafia:1},
+  {r:'actiuni',ic:'target',t:'Acțiuni',mafia:1,badge:()=>actLive().filter(a=>actOpen(a)).length,hot:1},
   {r:'taskuri',ic:'check2',t:'Task-uri săptămânale',hot:1,mafia:1,
-   badge:()=>myOpenTasks().length||S.tasks.filter(t=>t.week===weekStart()&&t.status==='late').length},
+   badge:()=>myOpenTasks().length||S.tasks.filter(t=>taskIn(t,weekStart())&&t.status==='late').length},
   {grp:'Afaceri'},
   {r:'cont',ic:'user',t:'Contul meu',onlyIf:()=>!isMafia()},
   {r:'afaceri',ic:'briefcase',t:'Afaceri',badge:()=>isMafia()?S.applications.filter(x=>x.status==='pending').length:0,hot:1},
