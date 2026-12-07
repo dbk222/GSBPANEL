@@ -1199,6 +1199,8 @@ async function runSync(){
     for(const k in out){
       let rows=out[k].filter(r=>!SNAP[k]||SNAP[k][r.id]!==JSON.stringify(r));
       if(!boss&&k==='members') rows=rows.filter(r=>r.id===mid);  // RLS: doar rândul propriu
+      // contractele libere se revendică prin funcția din baza de date, nu prin salvare
+      if(!boss&&k==='dw_contracts') rows=rows.filter(r=>r.assigned_to===mid);
       if(!rows.length) continue;
       sent.push([k,rows]); rows.forEach(r=>{ if(typeof liveMarkOwn==='function') liveMarkOwn(r.id); });
       ops.push(c.from(k).upsert(rows));
@@ -3272,13 +3274,47 @@ function contractModal(c){
     else { Object.assign(c,data,{status:$('#c_s').value}); log(`Contract modificat: ${t}`); }
     save(); toast('Salvat'); render(); }}]);
 }
-/* revendicare: primul venit, primul servit */
+/* Revendicare: decizia o ia baza de date, printr-un singur UPDATE condiționat.
+   Verificarea locală nu e suficientă — două browsere pot avea amândouă copia veche
+   și atunci fiecare se crede câștigător (s-a întâmplat: 11 revendicări pe același contract). */
 ACT.dwclaim=d=>{ const c=S.dwContracts.find(x=>x.id===d.id), u=me();
-  if(!c) return; if(c.assignedTo) return toast('Contractul a fost deja revendicat.',1);
-  confirmBox('Revendică contractul',`<b>${esc(c.titlu)}</b> devine responsabilitatea ta și nu mai poate fi revendicat de altcineva.`,()=>{
-    if(c.assignedTo) return toast('Prea târziu — altcineva l-a revendicat.',1);
-    c.assignedTo=u.id; c.status='in_lucru'; c.claimedAt=new Date().toISOString();
-    log(`Contract revendicat de ${u.nume}: ${c.titlu}`); save(); toast('Contract revendicat'); render(); });};
+  if(!c) return;
+  if(c.assignedTo) return toast('Acest contract a fost deja revendicat de un alt membru.',1);
+  confirmBox('Revendică contractul',`<b>${esc(c.titlu)}</b> devine responsabilitatea ta și nu mai poate fi revendicat de altcineva.`,async()=>{
+    const btns=$$('[data-act="dwclaim"][data-id="'+c.id+'"]'); btns.forEach(b=>{b.disabled=true;});
+    try{
+      const {data,error}=await dbClient().rpc('claim_contract',{cid:c.id});
+      if(error) throw error;
+      if(data&&data.contract) applyContract(data.contract);
+      if(data&&data.ok){
+        /* logul a fost scris de server, ca să nu apară de două ori */
+        toast('Ai revendicat: '+c.titlu);
+      } else if(data&&data.reason==='taken'){
+        toast('Acest contract a fost deja revendicat'+(data.by?' de '+data.by:' de un alt membru')+'.',1);
+      } else if(data&&data.reason==='closed'){
+        toast('Contractul nu mai este disponibil.',1);
+      } else if(data&&data.reason==='no_member'){
+        toast('Contul tău nu e legat de un membru al facțiunii.',1);
+      } else if(data&&data.reason==='missing'){
+        S.dwContracts=S.dwContracts.filter(x=>x.id!==c.id);
+        toast('Contractul a fost șters între timp.',1);
+      }
+    }catch(e){ toast('Nu am putut revendica: '+(e.message||e),1); }
+    render();
+  });};
+
+/* scrie în starea locală rândul întors de server și îl marchează drept sincronizat,
+   ca salvarea următoare să nu îl rescrie cu copia veche */
+function applyContract(row){
+  if(!row) return;
+  const o=dcIn(row);
+  const i=S.dwContracts.findIndex(x=>x.id===o.id);
+  if(i<0) S.dwContracts.push(o); else S.dwContracts[i]=o;
+  try{ if(typeof SNAP!=='undefined'){ SNAP.dw_contracts=SNAP.dw_contracts||{};
+    SNAP.dw_contracts[o.id]=JSON.stringify(dcOut(o)); } }catch(e){}
+  if(typeof liveMarkOwn==='function') liveMarkOwn(o.id);
+}
+
 ACT.dwtake=d=>{ const c=S.dwContracts.find(x=>x.id===d.id); c.status='in_lucru';
   c.claimedAt=c.claimedAt||new Date().toISOString();
   log(`Contract preluat: ${c.titlu}`); save(); toast('Contract preluat'); render(); };
