@@ -685,7 +685,9 @@ const subs  = id => roster().filter(m=>m.superiorId===id);
    Altfel, unul dat duminică seara pentru săptămâna care începe luni dispărea a doua zi,
    iar cel care l-a atribuit apărea restant. */
 /* ---- ACȚIUNI (Farm / Jaf / Patrulă) ---- */
-const ATIP={farm:{t:'Farm',ic:'leaf',c:'g'},jaf:{t:'Jaf',ic:'target',c:'r'},patrula:{t:'Patrulă',ic:'shield',c:'b'}};
+const ATIP={farm:{t:'Farm',ic:'leaf',c:'g'},jaf:{t:'Jaf',ic:'target',c:'r'},patrula:{t:'Patrulă',ic:'shield',c:'b'},
+  livrare:{t:'Livrare',ic:'briefcase',c:'g'},transport:{t:'Transport',ic:'truck',c:'b'}};
+const ATIPS=Object.keys(ATIP);
 const ASTAT={programat:{t:'Programată',c:'a'},activ:{t:'În desfășurare',c:'g'},finalizat:{t:'Finalizată',c:''}};
 /* coordonatorii, liderii și co-liderii gestionează acțiunile */
 const canAction = u => { u=u||me(); return !!u && (isLead(u)||isMicaLead(u)||!!u.coordonator); };
@@ -701,7 +703,7 @@ const actDone    = () => (S.actions||[]).filter(a=>a.status==='finalizat')
   .sort((a,b)=>new Date(b.finishedAt||b.startAt)-new Date(a.finishedAt||a.startAt));
 /* câte acțiuni a făcut un membru, pe tipuri — se numără doar cele finalizate */
 function actStats(mid,from){
-  const out={total:0,farm:0,jaf:0,patrula:0};
+  const out={total:0}; ATIPS.forEach(k=>out[k]=0);
   (S.actionParts||[]).forEach(p=>{
     if(p.memberId!==mid||p.removed) return;
     const a=(S.actions||[]).find(x=>x.id===p.actionId);
@@ -711,6 +713,8 @@ function actStats(mid,from){
   });
   return out;
 }
+/* rezumat scurt, de tipul „3 farm · 2 transport" — doar tipurile care chiar apar */
+const actRezumat = st => ATIPS.filter(k=>st[k]).map(k=>st[k]+' '+ATIP[k].t.toLowerCase()).join(' · ') || '—';
 /* Statistici permanente, de la intrarea în facțiune: nu se resetează niciodată,
    nu sunt afectate de promovări, retrogradări sau de mutarea între familii. */
 function lifeStats(m){
@@ -723,7 +727,7 @@ function lifeStats(m){
     taskuriTot:S.tasks.filter(t=>t.memberId===m.id).length,
     contracte:S.dwContracts.filter(c=>c.assignedTo===m.id&&c.status==='finalizat').length,
     contracteEsuate:S.dwContracts.filter(c=>c.assignedTo===m.id&&c.status==='esuat').length,
-    actiuni:a.total, farm:a.farm, jaf:a.jaf, patrula:a.patrula,
+    actiuni:a.total, peTip:a, farm:a.farm, jaf:a.jaf, patrula:a.patrula, livrare:a.livrare, transport:a.transport,
     invoiri:S.requests.filter(r=>r.memberId===m.id&&r.status==='approved'&&(r.tip==='invoire'||r.tip==='inactivitate')).length,
     amenzi:(m.fines||[]).length,
     amenziSuma:(m.fines||[]).reduce((x,f)=>x+(+f.suma||0),0),
@@ -1200,7 +1204,11 @@ async function runSync(){
       let rows=out[k].filter(r=>!SNAP[k]||SNAP[k][r.id]!==JSON.stringify(r));
       if(!boss&&k==='members') rows=rows.filter(r=>r.id===mid);  // RLS: doar rândul propriu
       // contractele libere se revendică prin funcția din baza de date, nu prin salvare
-      if(!boss&&k==='dw_contracts') rows=rows.filter(r=>r.assigned_to===mid);
+      /* Un membru nu poate trimite deloc contracte prin salvarea obișnuită: aceasta
+         folosește upsert, iar upsert verifică și regula de INSERT (rezervată conducerii),
+         chiar dacă rândul există deja. Schimbările lui trec prin dbPatch, care face
+         strict UPDATE. */
+      if(!boss&&k==='dw_contracts') rows=[];
       // acțiunile le scrie doar cine le gestionează; ceilalți trimit doar înscrierea lor
       const actBoss = typeof canAction==='function' && canAction();
       if(!actBoss&&k==='actions') rows=[];
@@ -1716,9 +1724,7 @@ route('membru',(id)=>{
       <div class="stat"><div class="k">Acțiuni (total)</div><div class="v" style="color:var(--g)">${L.actiuni}</div><div class="d">participări confirmate</div></div>
     </div>
     <div class="grid g4" style="margin-bottom:12px">
-      <div class="stat"><div class="k">${ICO('leaf',12)} Farm</div><div class="v">${L.farm}</div></div>
-      <div class="stat"><div class="k">${ICO('target',12)} Jaf</div><div class="v">${L.jaf}</div></div>
-      <div class="stat"><div class="k">${ICO('shield',12)} Patrulă</div><div class="v">${L.patrula}</div></div>
+      ${ATIPS.map(k=>`<div class="stat"><div class="k">${ICO(ATIP[k].ic,12)} ${ATIP[k].t}</div><div class="v">${L.peTip[k]||0}</div></div>`).join('')}
       <div class="stat"><div class="k">Rezervări rulotă</div><div class="v">${L.rulota}</div><div class="d">aprobate</div></div>
     </div>
     <div class="grid g2">
@@ -3309,6 +3315,11 @@ ACT.dwclaim=d=>{ const c=S.dwContracts.find(x=>x.id===d.id), u=me();
 
 /* scrie în starea locală rândul întors de server și îl marchează drept sincronizat,
    ca salvarea următoare să nu îl rescrie cu copia veche */
+function contractSynced(c){
+  try{ if(typeof SNAP!=='undefined'){ SNAP.dw_contracts=SNAP.dw_contracts||{};
+    SNAP.dw_contracts[c.id]=JSON.stringify(dcOut(c)); } }catch(e){}
+  if(typeof liveMarkOwn==='function') liveMarkOwn(c.id);
+}
 function applyContract(row){
   if(!row) return;
   const o=dcIn(row);
@@ -3323,9 +3334,14 @@ ACT.dwtake=d=>{ const c=S.dwContracts.find(x=>x.id===d.id); c.status='in_lucru';
   c.claimedAt=c.claimedAt||new Date().toISOString();
   log(`Contract preluat: ${c.titlu}`); save(); toast('Contract preluat'); render(); };
 /* membrul anunță execuția — intră la verificare */
-ACT.dwdone=d=>{ const c=S.dwContracts.find(x=>x.id===d.id), u=me();
+ACT.dwdone=async d=>{ const c=S.dwContracts.find(x=>x.id===d.id), u=me();
   if(!c) return;
-  c.status='verificare'; c.finishedAt=new Date().toISOString();
+  if(c.assignedTo!==u.id&&!isLead(u)) return toast('Contractul nu este al tău.',1);
+  const at=new Date().toISOString();
+  c.status='verificare'; c.finishedAt=at;
+  /* UPDATE punctual: salvarea obișnuită ar fi refuzată, fiind un upsert */
+  await dbPatch('dw_contracts',c.id,{status:'verificare',finished_at:at});
+  contractSynced(c);
   log(`Contract marcat finalizat (așteaptă verificare): ${c.titlu}`);
   S.members.filter(x=>isLead(x)).forEach(l=>notify(l.id,'contract','Contract de verificat: '+c.titlu,(byId(c.assignedTo)?.nume||'—')+' a marcat contractul ca finalizat','darkweb'));
   save(); toast('Trimis spre verificare'); render(); };
@@ -3919,8 +3935,8 @@ route('actiuni', () => {
       <div class="d">${live.filter(a => !actStarted(a)).length} programate</div></div>
     <div class="stat"><div class="k">Acțiunile mele</div><div class="v" style="color:var(--g)">${st.total}</div>
       <div class="d">încheiate, la care am fost</div></div>
-    <div class="stat"><div class="k">Farm / Jaf / Patrulă</div>
-      <div class="v" style="font-size:19px">${st.farm} / ${st.jaf} / ${st.patrula}</div><div class="d">istoricul meu</div></div>
+    <div class="stat"><div class="k">Pe tipuri</div>
+      <div class="v" style="font-size:15px;line-height:1.35">${actRezumat(st)}</div><div class="d">istoricul meu</div></div>
     <div class="stat"><div class="k">Total în facțiune</div><div class="v">${done.length}</div><div class="d">acțiuni încheiate</div></div>
   </div>
 
@@ -4125,7 +4141,7 @@ function weekActivity(m, w) {
   const acc = (S.rulotaAccess || []).filter(a => a.memberId === m.id && a.week === w).length;
 
   /* acțiuni finalizate în săptămâna respectivă, la care a rămas în listă */
-  const act = { total: 0, farm: 0, jaf: 0, patrula: 0 };
+  const act = { total: 0 }; ATIPS.forEach(k => act[k] = 0);
   (S.actionParts || []).forEach(p => {
     if (p.memberId !== m.id || p.removed) return;
     const a = (S.actions || []).find(x => x.id === p.actionId);
@@ -4166,9 +4182,10 @@ route('stats', () => {
     const tot = per.reduce((a, b) => ({
       done: a.done + b.done, tasks: a.tasks + b.tasks, ctOk: a.ctOk + b.ctOk, ctKo: a.ctKo + b.ctKo,
       fine: a.fine + b.fine, fineSuma: a.fineSuma + b.fineSuma, invoiri: a.invoiri + b.invoiri,
-      act: a.act + b.act.total, farm: a.farm + b.act.farm, jaf: a.jaf + b.act.jaf, patrula: a.patrula + b.act.patrula,
-      scor: a.scor + b.scor
-    }), { done: 0, tasks: 0, ctOk: 0, ctKo: 0, fine: 0, fineSuma: 0, invoiri: 0, act: 0, farm: 0, jaf: 0, patrula: 0, scor: 0 });
+      act: a.act + b.act.total, scor: a.scor + b.scor,
+      ...Object.fromEntries(ATIPS.map(k => [k, a[k] + b.act[k]]))
+    }), { done: 0, tasks: 0, ctOk: 0, ctKo: 0, fine: 0, fineSuma: 0, invoiri: 0, act: 0, scor: 0,
+          ...Object.fromEntries(ATIPS.map(k => [k, 0])) });
     const recent = per.slice(-3).reduce((a, b) => a + b.scor, 0);
     const before = per.slice(0, -3).reduce((a, b) => a + b.scor, 0) / Math.max(1, per.length - 3) * 3;
     const trend = before === 0 ? (recent ? 1 : 0) : (recent - before) / before;
@@ -4205,7 +4222,7 @@ route('stats', () => {
     <div class="stat"><div class="k">Task-uri duse la capăt</div><div class="v" style="color:var(--g)">${sum('done')}</div>
       <div class="d">din ${sum('tasks')} atribuite</div></div>
     <div class="stat"><div class="k">Acțiuni (participări)</div><div class="v" style="color:var(--g)">${sum('act')}</div>
-      <div class="d">${sum('farm')} farm · ${sum('jaf')} jaf · ${sum('patrula')} patrulă</div></div>
+      <div class="d">${ATIPS.filter(k => sum(k)).map(k => sum(k) + ' ' + ATIP[k].t.toLowerCase()).join(' · ') || 'niciuna'}</div></div>
     <div class="stat"><div class="k">Fără activitate (3 săpt.)</div><div class="v" style="color:${stagn.length ? 'var(--red)' : 'var(--g)'}">${stagn.length}</div>
       <div class="d">${stagn.slice(0, 2).map(r => esc(r.m.nume.split(' ')[0])).join(', ') || 'nimeni'}</div></div>
   </div>
@@ -4227,7 +4244,7 @@ route('stats', () => {
     <span class="dim" style="font-size:11.5px">scor = task-uri ×3 · contracte reușite ×4 · acțiuni ×3 · rezervări și livrări ×1 · amenzi −2</span></div>
   ${pool.length ? `<div class="tblwrap"><table class="tbl"><thead><tr>
     <th>Membru</th><th>Grad</th><th>Evoluție (${weeks.map(wLabel)[0]} → ${weeks.map(wLabel).slice(-1)[0]})</th>
-    <th>Scor</th><th>Task-uri</th><th>Contracte</th><th>Acțiuni</th><th>F / J / P</th><th>Amenzi</th><th>Învoiri</th><th>Tendință</th>
+    <th>Scor</th><th>Task-uri</th><th>Contracte</th><th>Acțiuni</th>${ATIPS.map(k => `<th title="${ATIP[k].t}">${ATIP[k].t.slice(0, 4)}</th>`).join('')}<th>Amenzi</th><th>Învoiri</th><th>Tendință</th>
   </tr></thead><tbody>
   ${rows.map(r => {
       const tr = r.trend, ti = tr > .15 ? ['var(--g)', 'arrowUp'] : tr < -.15 ? ['var(--red)', 'arrowDown'] : ['var(--txt-3)', 'minus'];
@@ -4239,7 +4256,7 @@ route('stats', () => {
       <td class="mono">${r.tot.done}/${r.tot.tasks}</td>
       <td class="mono">${r.tot.ctOk}${r.tot.ctKo ? ` <span style="color:var(--red)">−${r.tot.ctKo}</span>` : ''}</td>
       <td class="mono"><b>${r.tot.act}</b></td>
-      <td class="mono dim" style="font-size:11.5px">${r.tot.farm} / ${r.tot.jaf} / ${r.tot.patrula}</td>
+      ${ATIPS.map(k => `<td class="mono dim" style="font-size:11.5px">${r.tot[k] || '·'}</td>`).join('')}
       <td class="mono" style="color:${r.tot.fine ? 'var(--red)' : 'inherit'}">${r.tot.fine}</td>
       <td class="mono" style="color:${r.tot.invoiri ? 'var(--amber)' : 'inherit'}">${r.tot.invoiri}</td>
       <td style="color:${ti[0]}">${ICO(ti[1], 14)}</td></tr>`}).join('')}
