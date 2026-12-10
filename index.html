@@ -662,6 +662,8 @@ const isColider = m => m && m.familie==='mare' && rank(m).lead==='colider';
 const isLead    = m => isLider(m)||isColider(m)||isStaff(m);
 /* Lider Familia Mică: membru normal în Familia Mare, dar cu drepturi depline pe Familia Mică */
 const isMicaLead = m => m && rank(m).lead==='micalider';
+/* identitate (call sign / nume ilegal): conducerea oriunde, Liderul Familiei Mici doar în familia lui */
+const canIdent = (t,u) => { u=u||me(); if(!u||!t) return false; return isLead(u) || (isMicaLead(u) && t.familie==='mica'); };
 /* Syndicate: acces total, dar nu apare în organigrame, liste sau statistici */
 const isStaff    = m => { if(!m||m.guest) return false; const r=ranks(m.familie||'mare').find(x=>x.lvl===m.lvl); return !!r&&r.lead==='syndicate'; };
 const roster     = () => S.members.filter(m=>m.active!==false && !isStaff(m));
@@ -1202,7 +1204,10 @@ async function runSync(){
     const mid=(me()&&me().id)||null, out=outTables();
     for(const k in out){
       let rows=out[k].filter(r=>!SNAP[k]||SNAP[k][r.id]!==JSON.stringify(r));
-      if(!boss&&k==='members') rows=rows.filter(r=>r.id===mid);  // RLS: doar rândul propriu
+      if(!boss&&k==='members'){ // RLS: rândul propriu + (Lider Fam. Mică) rândurile din Familia Mică
+        const micaBoss = typeof isMicaLead==='function' && isMicaLead(me());
+        rows=rows.filter(r=>r.id===mid||(micaBoss&&r.familie==='mica'));
+      }
       // contractele libere se revendică prin funcția din baza de date, nu prin salvare
       /* Un membru nu poate trimite deloc contracte prin salvarea obișnuită: aceasta
          folosește upsert, iar upsert verifică și regula de INSERT (rezervată conducerii),
@@ -1215,7 +1220,10 @@ async function runSync(){
       if(!actBoss&&k==='action_participants') rows=rows.filter(r=>r.member_id===mid);
       if(!rows.length) continue;
       sent.push([k,rows]); rows.forEach(r=>{ if(typeof liveMarkOwn==='function') liveMarkOwn(r.id); });
-      ops.push(c.from(k).upsert(rows));
+      /* Fără conducere, members merge pe UPDATE curat (pe rând): upsert ar verifica și
+         regula de INSERT, rezervată conducerii, și ar respinge tot pachetul. */
+      if(!boss&&k==='members') rows.forEach(r=>{ const b=Object.assign({},r); delete b.id; ops.push(c.from(k).update(b).eq('id',r.id)); });
+      else ops.push(c.from(k).upsert(rows));
     }
     if(!ops.length){ setSync('ok'); syncing=false; if(syncAgain){syncAgain=false;queueSync();} return; }
     const res=await Promise.all(ops);
@@ -2055,7 +2063,7 @@ route('taskuri',()=>{
 /* ---------- CALL SIGN-URI ---------- */
 let CSFAM='mare';
 route('callsign',()=>{
-  const lead=isLead(me());
+  const lead=isLead(me())||isMicaLead(me());
   const list=roster().filter(m=>m.familie===CSFAM);
   const seen={}; const dup=new Set();
   roster().forEach(m=>{ if(!m.callSign) return; if(seen[m.callSign]) dup.add(m.callSign); seen[m.callSign]=1; });
@@ -2072,7 +2080,7 @@ route('callsign',()=>{
     <td><span class="mono" style="color:var(--g);font-weight:700">${esc(m.callSign||'--')}</span>${dup.has(m.callSign)?' <span class="tag r">dup</span>':''}</td>
     <td><b>${esc(m.nume)}</b></td><td class="mono" style="color:var(--g-dim)">"${esc(m.alias||'—')}"</td>
     <td>${esc(rank(m).name)} ${coordTag(m)}</td>
-    <td>${statusTag(m)}</td>${lead?`<td><button class="btn sm" data-act="setcs" data-id="${m.id}">Editează</button></td>`:''}</tr>`).join('')
+    <td>${statusTag(m)}</td>${lead?`<td>${canIdent(m)?`<button class="btn sm" data-act="setcs" data-id="${m.id}">Editează</button>`:''}</td>`:''}</tr>`).join('')
   :`<tr><td colspan="7" class="empty">Niciun membru în Familia ${CSFAM==='mare'?'Mare':'Mică'}.</td></tr>`}
   </tbody></table></div>`);
 });
@@ -2380,7 +2388,8 @@ ACT.del=d=>{ const m=byId(d.id); confirmBox('Șterge membru',`<b>${esc(m.nume)}<
     S.tasks=S.tasks.filter(t=>t.memberId!==m.id&&t.byId!==m.id); S.requests=S.requests.filter(r=>r.memberId!==m.id);
     S.reservations=S.reservations.filter(r=>r.memberId!==m.id); dbDel('members',m.id);
     log(`Membru eliminat: ${m.nume}`); save(); toast('Membru eliminat'); go(m.familie); },1);};
-ACT.setcs=d=>{ const m=byId(d.id);
+ACT.setcs=d=>{ const m=byId(d.id); if(!m) return;
+  if(!canIdent(m)) return toast('Nu ai dreptul să modifici identitatea acestui membru.',1);
   modal('Identitate — '+m.nume,`<div class="fld"><label class="f">Call Sign (unic)</label><input class="in" id="cs" value="${esc(m.callSign||'')}"></div>
   <div class="fld"><label class="f">Nume ilegal (poreclă)</label><input class="in" id="al" value="${esc(m.alias||'')}"></div>`,
   [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const cs=$('#cs').value.trim(); if(csTaken(cs,m.id)){toast('Call Sign deja alocat unui membru activ.',1);return false;}
