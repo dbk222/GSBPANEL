@@ -548,6 +548,8 @@ const ICONS = {
   /* acțiuni & stări */
   bell:      'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0',
   trash:     'M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
+  edit:      'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z',
+  split:     'M3 6h5l4 6 4-6h5M3 18h5l4-6M21 18h-5M16 3l5 3-5 3M16 15l5 3-5 3',
   x:         'M18 6L6 18M6 6l12 12',
   check:     'M20 6L9 17l-5-5',
   plus:      'M12 5v14M5 12h14',
@@ -825,6 +827,17 @@ function addFine(m,suma,motiv){ m.fines.unshift({id:uid('f'),suma:+suma,motiv,by
   log(`AMENDĂ ${(+suma).toLocaleString('ro-RO')}$: ${m.nume} — ${motiv}`);
   notify(m.id,'amenda','Ai primit o amendă de '+(+suma).toLocaleString('ro-RO')+'$',motiv+' · de la '+me().nume,'membru/'+m.id);
   save(); }
+/* amenzi în trei trepte: neachitată → declarată de membru → confirmată de conducere (arhivată) */
+const fineState  = f => f.paid ? 'achitata' : (f.declared ? 'declarata' : 'neachitata');
+const FINEST     = {neachitata:{t:'Neachitată',c:'r'},declarata:{t:'Așteaptă confirmarea',c:'a'},achitata:{t:'Achitată',c:'g'}};
+const fineOpen   = m => (m&&m.fines||[]).filter(f=>!f.paid);
+const fineArchiv = m => (m&&m.fines||[]).filter(f=>f.paid);
+const canFineAdm = m => { const u=me(); return !!u && (isLead(u)||(isMicaLead(u)&&m&&m.familie==='mica')); };
+/* coada conducerii: amenzi declarate achitate, în așteptarea confirmării */
+const finesToConfirm = () => { const out=[];
+  roster().forEach(m=>{ if(!canFineAdm(m)) return;
+    (m.fines||[]).forEach(f=>{ if(f.declared&&!f.paid) out.push({m,f}); }); });
+  return out.sort((a,b)=>String(b.f.declaredAt||'').localeCompare(String(a.f.declaredAt||''))); };
 const unpaidFines = m => (m&&m.fines||[]).filter(f=>!f.paid);
 const unpaidTotal = m => unpaidFines(m).reduce((a,b)=>a+(+b.suma||0),0);
 function addSanction(m,tip,motiv){ m.sanctions.unshift({id:uid('s'),tip,motiv,by:me().nume,date:today()}); log(`SANCȚIUNE (${tip}): ${m.nume} — ${motiv}`); save(); }
@@ -875,6 +888,7 @@ const DRUGS={joint:{t:'Joint'},cocaina:{t:'Plic cocaină'},ciuperci:{t:'Ciuperci
 /* ---- RULOTĂ: calendar, ferestre de rezervare, configurare duminicală ---- */
 const DAYIDX={mon:0,tue:1,wed:2,thu:3,fri:4,sat:5,sun:6};
 const DAYKEYS=['mon','tue','wed','thu','fri','sat','sun'];
+const dayNm = k => (DAYS.find(x=>x[0]===k)||[,k])[1];
 /* data calendaristică a zilei din săptămâna curentă */
 const dayDate = k => dAdd(weekStart(), DAYIDX[k]??0);
 const todayKey = () => DAYKEYS[(new Date().getDay()+6)%7];
@@ -959,24 +973,37 @@ function minutesIn(eid,from){ return S.shifts.filter(s=>s.employeeId===eid && s.
 function txIn_(bid,from,eid){ return S.transactions.filter(t=>t.bizId===bid && t.at.slice(0,10)>=from && (!eid||t.employeeId===eid)); }
 const sum = arr => arr.reduce((a,t)=>a+(t.suma||0),0);
 
-/* ---- CICLU SPĂLARE BANI (2 săptămâni) ---- */
-const LAUNDRY_DAYS = 14;
-const laundryReset = () => S.settings.laundryResetAt ? new Date(S.settings.laundryResetAt) : null;
+/* ---- CICLU SPĂLARE BANI (săptămânal, duminică spre luni) ---- */
+const LAUNDRY_DAYS = 7;
+/* granița ciclului: luni la 00:00, ora locală — adică exact trecerea de duminică spre luni */
+function laundryBoundary(from){
+  const d = from ? new Date(from) : new Date();
+  const x = new Date(d.getFullYear(),d.getMonth(),d.getDate(),0,0,0,0);
+  do { x.setDate(x.getDate()+1); } while(x.getDay()!==1);
+  return x;
+}
+const laundryAligned = d => d instanceof Date && !isNaN(d) && d.getDay()===1 && d.getHours()===0 && d.getMinutes()===0;
+const laundryReset = () => { const v=S.settings.laundryResetAt?new Date(S.settings.laundryResetAt):null;
+  if(!v||isNaN(v)) return laundryBoundary();
+  return v; };
 function laundryLeft(){ const r=laundryReset(); if(!r) return null;
   const ms=r.getTime()-Date.now();
   return {ms, zile:Math.floor(ms/864e5), ore:Math.floor(ms%864e5/36e5), minute:Math.floor(ms%36e5/6e4)}; }
 const cycleLaundry = () => S.dwLaundry.filter(l=>!l.archived);
 function checkLaundryCycle(){
-  const r=laundryReset(); if(!r) return false;
-  if(Date.now() < r.getTime()) return false;
-  if(!isLead(me())) return false;           // doar conducerea poate închide ciclul (restul doar îl văd expirat)
-  let next=new Date(r);
-  const stamp=next.toISOString();
-  while(next.getTime() <= Date.now()) next=new Date(next.getTime()+LAUNDRY_DAYS*864e5);
+  const v=S.settings.laundryResetAt?new Date(S.settings.laundryResetAt):null;
+  const expirat = v && !isNaN(v) && Date.now() >= v.getTime();
+  const stramb  = !v || isNaN(v) || !laundryAligned(v);        // valoare veche (ciclu de 14 zile, altă oră)
+  if(!expirat && !stramb) return false;
+  if(!isLead(me())) return false;          // doar conducerea scrie setările; restul doar văd ciclul
+  const next=laundryBoundary();
   let n=0;
-  S.dwLaundry.forEach(l=>{ if(!l.archived){ l.archived=true; l.cycleEnd=stamp; n++; } });
+  if(expirat){ const stamp=v.toISOString();
+    S.dwLaundry.forEach(l=>{ if(!l.archived){ l.archived=true; l.cycleEnd=stamp; n++; } }); }
   S.settings.laundryResetAt=next.toISOString();
-  log(`Ciclu spălare bani închis automat (${n} înregistrări arhivate). Următoarea resetare: ${next.toLocaleString('ro-RO')}`);
+  log(expirat
+    ? `Ciclu spălare bani închis (${n} înregistrări arhivate). Următoarea resetare: ${next.toLocaleString('ro-RO')}`
+    : `Ciclu spălare bani aliniat pe duminică → luni. Următoarea resetare: ${next.toLocaleString('ro-RO')}`);
   save(); return true;
 }
 
@@ -1423,6 +1450,23 @@ function meBtn(){
 const P=s=>`<div class="page">${s}</div>`;
 
 /* ---------- DASHBOARD ---------- */
+/* un rând de amendă, cu starea și butoanele potrivite rolului */
+function fineRow(m,f,compact){
+  const st=fineState(f), S0=FINEST[st], u=me(), self=u&&u.id===m.id, adm=canFineAdm(m);
+  const det=[roDate(f.date),'de '+(f.by||'—')];
+  if(st==='declarata'&&f.declaredAt) det.push('declarată '+roDate(f.declaredAt.slice(0,10)));
+  if(st==='achitata'&&f.paidAt) det.push('confirmată '+roDate(f.paidAt)+(f.paidBy?' de '+f.paidBy:''));
+  return `<div class="li"><span class="tag ${f.paid?'g':'r'}" style="min-width:76px;justify-content:center">${money(f.suma)}</span>
+    <div class="sp"><b>${esc(f.motiv)}</b><small>${det.map(esc).join(' · ')}</small></div>
+    <span class="tag ${S0.c}">${S0.t}</span>
+    ${self&&st==='neachitata'?`<button class="btn p sm" data-act="finedeclare" data-id="${m.id}" data-fid="${f.id}">Am achitat</button>`:''}
+    ${adm&&st==='declarata'?`<button class="btn p sm" data-act="fineconfirm" data-id="${m.id}" data-fid="${f.id}">Am primit banii</button>
+      <button class="btn d sm" data-act="finereject" data-id="${m.id}" data-fid="${f.id}">Nu au ajuns</button>`:''}
+    ${adm&&st==='neachitata'?`<button class="btn sm" data-act="fineconfirm" data-id="${m.id}" data-fid="${f.id}">Marchează primită</button>`:''}
+    ${adm&&st==='achitata'?`<button class="btn sm" data-act="finepay" data-id="${m.id}" data-fid="${f.id}">Redeschide</button>`:''}
+    ${!compact&&isLead(u)?`<button class="btn d sm" data-act="rmfine" data-id="${m.id}" data-fid="${f.id}" title="Șterge din istoric">${ICO('trash',13)}</button>`:''}</div>`;
+}
+
 route('dash',()=>{
   const m=me(), lead=isLead(m);
   const R=roster();
@@ -1434,19 +1478,29 @@ route('dash',()=>{
   const noTask=roster().filter(x=>subs(x.id).length).filter(x=>!S.tasks.some(t=>t.byId===x.id&&taskIn(t,wk)));
 
   /* ---- amenzile mele ---- */
-  const myFines=(m.fines||[]).slice(), unpaid=unpaidFines(m), dat=unpaidTotal(m);
-  const canPay = x => isLead(me()) || (isMicaLead(me()) && m.familie==='mica');
+  const myOpen=fineOpen(m), myArch=fineArchiv(m), dat=unpaidTotal(m);
   const finesCard=`<div class="card" style="padding:18px"><div class="sec-h"><h3>Amenzile mele</h3><div class="sp"></div>
     <span class="tag ${dat?'r':'g'}">${dat?money(dat)+' de achitat':'fără datorii'}</span></div>
-    ${myFines.length?`<div style="max-height:260px;overflow:auto">${myFines.map(f=>`
-      <div class="li"><span class="tag ${f.paid?'g':'r'}" style="min-width:76px;justify-content:center">${money(f.suma)}</span>
-        <div class="sp"><b>${esc(f.motiv)}</b><small>${roDate(f.date)} · acordată de ${esc(f.by||'—')}${f.paid&&f.paidAt?' · achitată '+roDate(f.paidAt):''}</small></div>
-        <span class="tag ${f.paid?'g':'a'}">${f.paid?'Achitată':'Neachitată'}</span>
-        ${canPay()?`<button class="btn sm" data-act="finepay" data-id="${m.id}" data-fid="${f.id}">${f.paid?'Redeschide':'Achitată'}</button>`:''}</div>`).join('')}</div>
+    ${myOpen.length?`<div style="max-height:240px;overflow:auto">${myOpen.map(f=>fineRow(m,f,true)).join('')}</div>
       <div class="flex" style="justify-content:space-between;padding:10px 13px 0;border-top:1px solid var(--line);margin-top:8px">
-        <span class="dim">Total neachitat (${unpaid.length} ${unpaid.length===1?'amendă':'amenzi'})</span>
-        <b class="mono" style="color:${dat?'var(--red)':'var(--g)'}">${money(dat)}</b></div>`
-    :'<div class="empty">Nicio amendă. Ține-o tot așa.</div>'}</div>`;
+        <span class="dim">Total neachitat (${myOpen.length} ${myOpen.length===1?'amendă':'amenzi'})</span>
+        <b class="mono" style="color:var(--red)">${money(dat)}</b></div>`
+    :'<div class="empty">Nicio amendă deschisă. Ține-o tot așa.</div>'}
+    ${myArch.length?`<div class="hr" style="margin:12px 0"></div>
+      <div class="sec-h"><h3 style="font-size:12.5px">Istoric achitate (${myArch.length})</h3><div class="sp"></div>
+      <span class="mono dim" style="font-size:11.5px">${money(myArch.reduce((a,b)=>a+(+b.suma||0),0))}</span></div>
+      <div style="max-height:180px;overflow:auto">${myArch.map(f=>fineRow(m,f,true)).join('')}</div>`:''}</div>`;
+
+  /* ---- coada conducerii: plăți declarate, de confirmat ---- */
+  const toConf=(isLead(m)||isMicaLead(m))?finesToConfirm():[];
+  const confCard=toConf.length?`<div class="card" style="padding:18px"><div class="sec-h"><h3>Amenzi de confirmat</h3><div class="sp"></div>
+    <span class="tag a">${toConf.length} ${toConf.length===1?'plată declarată':'plăți declarate'}</span></div>
+    <div class="dim" style="font-size:12.5px;margin-bottom:10px">Membrii au declarat că au achitat. Confirmă doar după ce ai primit banii.</div>
+    <div style="max-height:260px;overflow:auto">${toConf.map(({m:t,f})=>`<div class="li">
+      <span class="tag r" style="min-width:76px;justify-content:center">${money(f.suma)}</span>
+      <div class="sp"><b>${esc(t.nume)}</b><small>${esc(f.motiv)} · declarată ${f.declaredAt?new Date(f.declaredAt).toLocaleString('ro-RO'):'—'}</small></div>
+      <button class="btn p sm" data-act="fineconfirm" data-id="${t.id}" data-fid="${f.id}">Am primit banii</button>
+      <button class="btn d sm" data-act="finereject" data-id="${t.id}" data-fid="${f.id}">Nu au ajuns</button></div>`).join('')}</div></div>`:'';
 
   const mine=`<div class="card" style="padding:18px"><div class="sec-h"><h3>Situația mea</h3><div class="sp"></div>
     <span class="tag g">${esc(rank(m).name)}</span></div>
@@ -1472,6 +1526,7 @@ route('dash',()=>{
     <div class="card" style="padding:18px"><div class="sec-h"><h3>Task-urile mele — săptămâna curentă</h3></div>
       ${myTasks.length?myTasks.map(taskRow).join(''):'<div class="empty">Niciun task atribuit.</div>'}
     </div></div>
+  ${confCard?`<div style="margin-bottom:16px">${confCard}</div>`:''}
   <div class="grid g2" style="margin-bottom:16px">${finesCard}
     <div class="card" style="padding:18px"><div class="sec-h"><h3>Cererile mele</h3><div class="sp"></div>
       <button class="btn p sm" data-act="newreq">+ Cerere nouă</button></div>
@@ -1718,8 +1773,12 @@ route('membru',(id)=>{
     <div class="tab" data-t="contracte">Istoric contracte (${contractStats(m.id).total})</div>
     ${seeNotes?`<div class="tab" data-t="notite">Notițe conducere (${notes.length})</div>`:''}
   </div>
-  <div id="ptab-amenzi">${m.fines.length?m.fines.map(f=>`<div class="li"><div class="sp"><b>${money(f.suma)}</b><small>${esc(f.motiv)}</small></div><div style="text-align:right"><div class="mono dim" style="font-size:11.5px">${roDate(f.date)}</div><div class="dim" style="font-size:11px">de ${esc(f.by)}</div></div>${lead?`<button class="btn d sm" data-act="rmfine" data-id="${m.id}" data-fid="${f.id}">${ICO('x',13)}</button>`:''}</div>`).join(''):'<div class="empty">Nicio amendă.</div>'}
-    ${m.fines.length?`<div class="flex" style="justify-content:flex-end;padding:6px 13px"><span class="dim">Total: </span><b class="mono" style="color:var(--red)">${money(m.fines.reduce((a,b)=>a+b.suma,0))}</b></div>`:''}</div>
+  <div id="ptab-amenzi">${(()=>{ const op=fineOpen(m), ar=fineArchiv(m);
+      return `${op.length?`<div class="sec-h" style="padding-top:4px"><h3 style="font-size:12.5px">Deschise (${op.length})</h3><div class="sp"></div>
+        <span class="tag r">${money(unpaidTotal(m))}</span></div>${op.map(f=>fineRow(m,f)).join('')}`:'<div class="empty">Nicio amendă deschisă.</div>'}
+      ${ar.length?`<div class="sec-h" style="padding-top:12px"><h3 style="font-size:12.5px">Istoric achitate (${ar.length})</h3><div class="sp"></div>
+        <span class="mono dim" style="font-size:11.5px">${money(ar.reduce((a,b)=>a+(+b.suma||0),0))}</span></div>${ar.map(f=>fineRow(m,f)).join('')}`:''}
+      ${m.fines.length?`<div class="flex" style="justify-content:flex-end;padding:8px 13px"><span class="dim">Total acordat: </span><b class="mono">${money(m.fines.reduce((a,b)=>a+(+b.suma||0),0))}</b></div>`:''}`;})()}</div>
   <div id="ptab-sanct" style="display:none">${m.sanctions.length?m.sanctions.map(s=>`<div class="li"><span class="tag ${s.tip==='Faction Warn'?'r':'a'}">${esc(s.tip)}</span><div class="sp"><b>${esc(s.motiv)}</b><small>acordată de ${esc(s.by)}</small></div><span class="mono dim" style="font-size:11.5px">${roDate(s.date)}</span>
     ${isLead(u)?`<button class="btn d sm" data-act="rmsanct" data-id="${m.id}" data-sid="${s.id}" title="Șterge din istoric">${ICO('trash',13)}</button>`:''}</div>`).join(''):'<div class="empty">Nicio sancțiune.</div>'}</div>
   <div id="ptab-cariera" style="display:none">${(()=>{ const L=lifeStats(m); return `
@@ -1891,7 +1950,6 @@ route('rulota',()=>{
   const u=me(), lead=isLead(u);
   const CW=curWeek(), NW=nextWeekStart();
   const pend=rzOfWeek(CW).filter(r=>r.status==='pending');
-  const dayNm=k=>(DAYS.find(x=>x[0]===k)||[,k])[1];
   const cfgNext=isConfigured(NW), cfgCur=isConfigured(CW);
 
   /* ---- bannerul de configurare: se referă mereu la săptămâna următoare ---- */
@@ -1943,8 +2001,10 @@ route('rulota',()=>{
             <div><label class="f">Aprobat</label><div class="qnum" style="color:var(--g)">${appr}</div></div></div>
           ${rz.length?rz.map(r=>{const m=byId(r.memberId);const st=r.status==='pending'?['a','?']:r.status==='approved'?['g','✓']:['r','✕'];const dg=DRUGS[r.drug]||DRUGS.joint;
             return `<div class="flex" style="padding:6px 0;border-top:1px solid var(--line);font-size:12px"><span class="sp" style="flex:1;min-width:0"><span style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m?esc(m.nume.split(' ')[0]):'?'}</span><span class="dim" style="font-size:10.5px">${drugIco(r.drug||'joint')} ${dg.t}</span></span><span class="mono">${r.qty}</span><span class="tag ${st[0]}" style="padding:0 5px">${st[1]}</span>
+            ${lead&&r.status!=='rejected'?`<button class="btn sm" style="padding:1px 5px" data-act="rzqty" data-rid="${r.id}" title="Modifică cantitatea">${ICO('edit',12)}</button>`:''}
             ${lead&&r.status==='pending'?`<button class="btn p sm" style="padding:1px 6px" data-act="rzok" data-rid="${r.id}">✓</button><button class="btn d sm" style="padding:1px 6px" data-act="rzno" data-rid="${r.id}">${ICO('x',13)}</button>`:''}
             ${lead?`<button class="btn d sm" style="padding:1px 5px" data-act="rzdel" data-rid="${r.id}" title="Șterge">${ICO('trash',13)}</button>`:''}</div>`}).join(''):'<div class="dim" style="font-size:12px">Nicio cerere.</div>'}
+          ${lead&&rz.some(r=>r.status==='pending')?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:10px" data-act="rzsplit" data-day="${k}" data-week="${W}">${ICO('split',12)} Împarte marfa</button>`:''}
           ${canReserve(k)?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:10px" data-act="newrz" data-day="${k}">+ Rezervă</button>`
             :`<div class="dim" style="font-size:11.5px;margin-top:10px">${esc(rzWhy(k))}</div>`}`
         :`<div class="dim" style="font-size:12px">Rezervările se deschid cu 24h înainte.</div>`}
@@ -1992,9 +2052,10 @@ route('rulota',()=>{
     <span class="tag ${pend.length?'a':'g'}">${pend.length} în așteptare</span></div>
   ${pend.length?pend.map(r=>{ const m=byId(r.memberId), dg=DRUGS[r.drug]||DRUGS.joint;
       return `<div class="li">${m?avatar(m):''}<div class="sp"><b>${m?esc(m.nume):'—'}</b>
-        <small>${dayNm(r.day)} ${roDate(dayDateOf(r.day,CW))} · ${drugIco(r.drug||'joint')} ${dg.t} · cant. <b class="mono">${r.qty}</b></small></div>
+        <small>${dayNm(r.day)} ${roDate(dayDateOf(r.day,CW))} · ${drugIco(r.drug||'joint')} ${dg.t} · cant. <b class="mono">${r.qty}</b>${r.qtyCerut!=null&&r.qtyCerut!==r.qty?` <span class="dim">(cerut ${r.qtyCerut})</span>`:''}</small></div>
         <span class="mono dim" style="font-size:11.5px">${roDate(r.created)}</span>
-        ${lead?`<button class="btn p sm" data-act="rzok" data-rid="${r.id}">Aprobă</button>
+        ${lead?`<button class="btn sm" data-act="rzqty" data-rid="${r.id}">Cantitate</button>
+                <button class="btn p sm" data-act="rzok" data-rid="${r.id}">Aprobă</button>
                 <button class="btn d sm" data-act="rzno" data-rid="${r.id}">Respinge</button>`:''}</div>`}).join('')
     :'<div class="empty">Nicio cerere în așteptare.</div>'}`;
 
@@ -2306,13 +2367,40 @@ ACT.nfclear=()=>{ const u=me();
     mine.forEach(n=>dbDel('notifications',n.id));
     S.notifs=S.notifs.filter(n=>n.memberId!==u.id); toast('Istoric golit'); render(); },1); };
 
-/* achitarea unei amenzi */
-ACT.finepay=d=>{ const m=byId(d.id), f=m&&m.fines.find(x=>x.id===d.fid); if(!f) return;
-  const u=me(); if(!isLead(u)&&!(isMicaLead(u)&&m.familie==='mica')) return toast('Doar conducerea marchează amenzile ca achitate.',1);
-  f.paid=!f.paid; f.paidAt=f.paid?today():null; f.paidBy=f.paid?u.nume:'';
-  log(`Amendă ${f.paid?'achitată':'redeschisă'}: ${m.nume} — ${money(f.suma)}`);
-  if(f.paid) notify(m.id,'amenda','Amendă marcată ca achitată',money(f.suma)+' · '+f.motiv,'membru/'+m.id);
-  save(); toast(f.paid?'Marcată achitată':'Marcată neachitată'); render(); };
+/* achitarea unei amenzi: membrul declară, conducerea confirmă primirea banilor */
+ACT.finedeclare=d=>{ const m=byId(d.id), f=m&&(m.fines||[]).find(x=>x.id===d.fid); if(!f) return;
+  const u=me(); if(!u||u.id!==m.id) return toast('Doar membrul își poate declara amenda achitată.',1);
+  if(f.paid) return toast('Amenda e deja confirmată.',1);
+  if(f.declared) return toast('Ai declarat deja plata — așteaptă confirmarea conducerii.',1);
+  confirmBox('Am achitat amenda',`Amenda de <b>${money(f.suma)}</b> (${esc(f.motiv)}) va fi trimisă conducerii spre confirmare. Rămâne în datorii până când primirea banilor e confirmată.`,()=>{
+    f.declared=true; f.declaredAt=new Date().toISOString();
+    log(`Amendă declarată achitată de membru: ${m.nume} — ${money(f.suma)}`);
+    roster().forEach(b=>{ if(b.id!==m.id && (isLead(b)||(isMicaLead(b)&&m.familie==='mica')))
+      notify(b.id,'amenda','Amendă declarată achitată',m.nume+' — '+money(f.suma)+' · '+f.motiv,'membru/'+m.id); });
+    save(); toast('Trimisă spre confirmare'); render(); });};
+ACT.fineconfirm=d=>{ const m=byId(d.id), f=m&&(m.fines||[]).find(x=>x.id===d.fid); if(!f) return;
+  const u=me(); if(!canFineAdm(m)) return toast('Doar conducerea confirmă primirea banilor.',1);
+  confirmBox('Confirmă primirea',`Confirmi că ai primit <b>${money(f.suma)}</b> de la <b>${esc(m.nume)}</b>? Amenda se închide și trece în istoric.`,()=>{
+    f.paid=true; f.declared=true; f.paidAt=today(); f.paidBy=u.nume; f.confirmedAt=new Date().toISOString();
+    log(`Amendă confirmată primită: ${m.nume} — ${money(f.suma)} (de ${u.nume})`);
+    notify(m.id,'amenda','Amenda ta a fost confirmată achitată',money(f.suma)+' · '+f.motiv+' · confirmată de '+u.nume,'membru/'+m.id);
+    save(); toast('Confirmată — trecută în istoric'); render(); });};
+ACT.finereject=d=>{ const m=byId(d.id), f=m&&(m.fines||[]).find(x=>x.id===d.fid); if(!f) return;
+  const u=me(); if(!canFineAdm(m)) return toast('Doar conducerea respinge o declarație de plată.',1);
+  confirmBox('Banii nu au ajuns',`Declarația de plată pentru <b>${money(f.suma)}</b> a lui <b>${esc(m.nume)}</b> va fi respinsă, iar amenda revine la <b>Neachitată</b>.`,()=>{
+    f.declared=false; f.declaredAt=null;
+    log(`Declarație de plată respinsă: ${m.nume} — ${money(f.suma)}`);
+    notify(m.id,'amenda','Plata amenzii nu a fost confirmată',money(f.suma)+' · '+f.motiv+' — amenda a revenit la neachitată','membru/'+m.id);
+    save(); toast('Respinsă'); render(); },1);};
+/* redeschiderea unei amenzi deja confirmate (scoasă din istoric) */
+ACT.finepay=d=>{ const m=byId(d.id), f=m&&(m.fines||[]).find(x=>x.id===d.fid); if(!f) return;
+  const u=me(); if(!canFineAdm(m)) return toast('Doar conducerea modifică statusul amenzilor.',1);
+  if(!f.paid) return ACT.fineconfirm(d);
+  confirmBox('Redeschide amenda',`Amenda de <b>${money(f.suma)}</b> a lui <b>${esc(m.nume)}</b> iese din istoric și revine la <b>Neachitată</b>.`,()=>{
+    f.paid=false; f.declared=false; f.paidAt=null; f.paidBy=''; f.declaredAt=null; f.confirmedAt=null;
+    log(`Amendă redeschisă: ${m.nume} — ${money(f.suma)}`);
+    notify(m.id,'amenda','Amendă redeschisă',money(f.suma)+' · '+f.motiv+' · de '+u.nume,'membru/'+m.id);
+    save(); toast('Redeschisă'); render(); },1);};
 ACT.rmfine=d=>{ const m=byId(d.id), f=m.fines.find(x=>x.id===d.fid);
   confirmBox('Șterge amenda',`Amenda de <b>${f?money(f.suma):'—'}</b> va fi ștearsă din istoricul lui <b>${esc(m.nume)}</b>.`,
   ()=>{ m.fines=m.fines.filter(x=>x.id!==d.fid); log(`Amendă ștearsă pentru ${m.nume}`); save(); toast('Amendă ștearsă'); render(); },1);};
@@ -2600,6 +2688,55 @@ ACT.rzdel=d=>{ if(!isLead(me())) return toast('Doar conducerea poate șterge.',1
   confirmBox('Șterge rezervarea','Cererea va fi ștearsă definitiv din istoric.',()=>{
     S.reservations=S.reservations.filter(x=>x.id!==d.rid); dbDel('reservations',d.rid);
     log(`Rezervare ștearsă: ${byId(r.memberId)?.nume||'—'} — ${r.qty}`); save(); toast('Ștearsă'); render(); },1);};
+
+/* conducerea ajustează cantitatea unei cereri, ca să ajungă marfa la toți */
+ACT.rzqty=d=>{ const r=S.reservations.find(x=>x.id===d.rid); if(!r) return;
+  if(!isLead(me())) return toast('Doar conducerea poate modifica cantitățile.',1);
+  const m=byId(r.memberId), dg=DRUGS[r.drug]||DRUGS.joint;
+  modal('Cantitate — '+(m?m.nume:'—'),`
+    <div class="dim" style="font-size:12.5px;margin-bottom:12px">${esc(dayNm(r.day))} · ${esc(dg.t)} · cerut inițial <b class="mono">${r.qtyCerut??r.qty}</b></div>
+    <div class="fld"><label class="f">Cantitate aprobată</label><input class="in" id="zq" type="number" min="1" value="${r.qty}"></div>`,
+  [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const q=+$('#zq').value;
+    if(!q||q<1){ toast('Cantitate invalidă.',1); return false; }
+    if(q===r.qty) return true;
+    const old=r.qty; if(r.qtyCerut==null) r.qtyCerut=old;
+    r.qty=q; r.qtyBy=me().nume;
+    log(`Cantitate rezervare modificată: ${m?m.nume:'—'} ${old} → ${q} (${dg.t})`);
+    notify(r.memberId,'rulota','Cantitatea rezervării tale a fost ajustată',
+      old+' → '+q+' x '+dg.t+' · '+dayNm(r.day)+' · de '+me().nume,'rulota');
+    save(); toast('Cantitate actualizată'); render(); }}]);};
+
+/* împarte o cantitate disponibilă între cererile în așteptare dintr-o zi */
+ACT.rzsplit=d=>{ if(!isLead(me())) return toast('Doar conducerea poate împărți marfa.',1);
+  const w=d.week||curWeek(), list=rzDay(d.day,w).filter(r=>r.status==='pending');
+  if(!list.length) return toast('Nicio cerere în așteptare pentru ziua asta.',1);
+  const cerut=list.reduce((a,b)=>a+(+b.qty||0),0);
+  modal('Împarte marfa — '+dayNm(d.day),`
+    <div class="dim" style="font-size:12.5px;margin-bottom:12px">${list.length} ${list.length===1?'cerere':'cereri'} în așteptare, <b class="mono">${cerut}</b> cerut în total. Cantitatea se împarte egal, fără să depășească ce a cerut fiecare; restul se redistribuie.</div>
+    <div class="fld"><label class="f">Cantitate disponibilă</label><input class="in" id="zt" type="number" min="1" value="${cerut}"></div>
+    <label class="li" style="cursor:pointer"><input type="checkbox" id="zap" checked style="accent-color:#1ef08a;width:16px;height:16px">
+      <div class="sp"><b>Aprobă cererile după împărțire</b><small>altfel rămân în așteptare, doar cu cantitatea ajustată</small></div></label>`,
+  [{label:'Anulează'},{label:'Împarte',cls:'p',fn:o=>{ let total=+$('#zt').value;
+    if(!total||total<1){ toast('Cantitate invalidă.',1); return false; }
+    const ap=$('#zap',o).checked;
+    // împărțire egală, cu redistribuirea surplusului către cei care au cerut mai mult
+    const left=list.map(r=>({r,cer:+r.qty||0,dat:0}));
+    let rest=total;
+    while(rest>0){
+      const open=left.filter(x=>x.dat<x.cer); if(!open.length) break;
+      const share=Math.floor(rest/open.length);
+      if(share<1){ open.slice(0,rest).forEach(x=>{ x.dat++; rest--; }); break; }
+      open.forEach(x=>{ const add=Math.min(share,x.cer-x.dat); x.dat+=add; rest-=add; });
+    }
+    left.forEach(({r,cer,dat})=>{ if(r.qtyCerut==null) r.qtyCerut=cer;
+      r.qty=dat; r.qtyBy=me().nume;
+      if(ap&&dat>0){ r.status='approved'; r.by=me().nume; }
+      const dg=DRUGS[r.drug]||DRUGS.joint;
+      notify(r.memberId,'rulota',dat>0?(ap?'Rezervarea ta a fost aprobată':'Cantitatea rezervării tale a fost ajustată'):'Nu a mai rămas marfă pentru tine',
+        (dat>0?cer+' → '+dat+' x '+dg.t:'0 x '+dg.t)+' · '+dayNm(r.day),'rulota'); });
+    const dat=left.reduce((a,b)=>a+b.dat,0);
+    log(`Marfă împărțită (${dayNm(d.day)}): ${dat} între ${left.filter(x=>x.dat>0).length} membri`);
+    save(); toast('Împărțit: '+dat+' între '+left.filter(x=>x.dat>0).length+' membri'); render(); }}]);};
 
 ACT.rzok=d=>{ const r=S.reservations.find(x=>x.id===d.rid); r.status='approved'; r.by=me().nume;
   notify(r.memberId,'rulota','Rezervarea ta la rulotă a fost aprobată',r.qty+' x '+(DRUGS[r.drug]||DRUGS.joint).t,'rulota'); log(`Rezervare aprobată: ${byId(r.memberId).nume} — ${r.qty} x ${(DRUGS[r.drug]||DRUGS.joint).t}`); save(); render(); };
@@ -3218,7 +3355,7 @@ function dwSpalare(u,lead){
   return `<div class="cyclebar">
     <span class="tag ${t&&t.ms<0?'r':'g'}"><i class="dot"></i>CICLU CURENT</span>
     <div class="sp" style="flex:1"><b>Resetare peste ${t?(t.ms<0?'— expirat':`${t.zile}z ${t.ore}h ${t.minute}m`):'—'}</b>
-      <small>următoarea închidere: ${r?r.toLocaleString('ro-RO',{weekday:'long',day:'2-digit',month:'long',hour:'2-digit',minute:'2-digit'}):'nesetată'} · la fiecare ${LAUNDRY_DAYS} zile</small></div>
+      <small>următoarea închidere: ${r?r.toLocaleString('ro-RO',{weekday:'long',day:'2-digit',month:'long',hour:'2-digit',minute:'2-digit'}):'nesetată'} · săptămânal, duminică spre luni</small></div>
     ${lead?`<button class="btn sm" data-act="dwlcycle">Închide ciclul acum</button>`:''}
   </div>
   <div class="grid g4" style="margin-bottom:18px">
@@ -3417,12 +3554,12 @@ ACT.dwldel=d=>{ const l=S.dwLaundry.find(x=>x.id===d.id); const m=l.memberId?byI
   confirmBox('Șterge din istoric',`Înregistrarea de spălare a lui <b>${m?esc(m.nume):'—'}</b> (${l.brut.toLocaleString('ro-RO')}$ brut) va fi ștearsă definitiv.`,
   ()=>{ S.dwLaundry=S.dwLaundry.filter(x=>x.id!==d.id); dbDel('dw_laundry',d.id);
     log(`Spălare ștearsă din istoric: ${m?m.nume:'?'} — ${l.brut.toLocaleString('ro-RO')}$`); render(); },1);};
-ACT.dwlcycle=()=>{ const r=laundryReset();
-  confirmBox('Închide ciclul acum',`Toate înregistrările din ciclul curent trec în istoric, iar următoarea resetare se mută peste ${LAUNDRY_DAYS} zile.`,
+ACT.dwlcycle=()=>{ if(!isLead(me())) return toast('Doar conducerea închide ciclul.',1);
+  const next=laundryBoundary();
+  confirmBox('Închide ciclul acum',`Toate înregistrările din ciclul curent trec în istoric. Următoarea resetare rămâne la trecerea de duminică spre luni, <b>${next.toLocaleString('ro-RO',{weekday:'long',day:'2-digit',month:'long'})} 00:00</b>.`,
   ()=>{ const stamp=new Date().toISOString(); let n=0;
     S.dwLaundry.forEach(l=>{ if(!l.archived){ l.archived=true; l.cycleEnd=stamp; n++; } });
-    const base=r&&r.getTime()>Date.now()?r:new Date();
-    S.settings.laundryResetAt=new Date(base.getTime()+LAUNDRY_DAYS*864e5).toISOString();
+    S.settings.laundryResetAt=next.toISOString();
     log(`Ciclu spălare închis manual (${n} înregistrări arhivate)`); save(); toast('Ciclu închis'); render(); });};
 ACT.dwlno=d=>{ const l=S.dwLaundry.find(x=>x.id===d.id); l.status='rejected'; l.by=me().nume; save(); toast('Respins'); render(); };
 
@@ -4324,7 +4461,8 @@ ACT.csvfines=()=>{
     Membru:m.nume, CNP:m.cnp??'', Grad:rank(m).name,
     Familie:m.familie==='mare'?'Familia Mare':'Familia Mică',
     Suma:f.suma, Motiv:f.motiv, Data:roDate(f.date), 'Acordata de':f.by||'',
-    Status:f.paid?'Achitată':'Neachitată', 'Achitata la':f.paid&&f.paidAt?roDate(f.paidAt):''
+    Status:FINEST[fineState(f)].t, 'Achitata la':f.paid&&f.paidAt?roDate(f.paidAt):'',
+    'Confirmata de':f.paid?(f.paidBy||''):''
   })));
   csvDownload('amenzi',rows);
 };
