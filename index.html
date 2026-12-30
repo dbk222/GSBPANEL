@@ -548,6 +548,7 @@ const ICONS = {
   /* acțiuni & stări */
   bell:      'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0',
   trash:     'M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6',
+  coord:     'M12 2l2.4 7.4H22l-6 4.4 2.3 7.2-6.3-4.6-6.3 4.6L7.9 13.8 2 9.4h7.6z',
   edit:      'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z',
   split:     'M3 6h5l4 6 4-6h5M3 18h5l4-6M21 18h-5M16 3l5 3-5 3M16 15l5 3-5 3',
   x:         'M18 6L6 18M6 6l12 12',
@@ -634,9 +635,9 @@ const DEF_RANKS_MICA = [
 ];
 
 const S = {
-  settings:{ guildId:'', autoRank:true, laundryResetAt:null, warnPenaltyDays:7, warnLimit:3, ranksMare:DEF_RANKS_MARE, ranksMica:DEF_RANKS_MICA, factionName:'Green Street Bloods', tag:'GSB' },
+  settings:{ guildId:'', autoRank:true, notify:{},  laundryResetAt:null, warnPenaltyDays:7, warnLimit:3, ranksMare:DEF_RANKS_MARE, ranksMica:DEF_RANKS_MICA, factionName:'Green Street Bloods', tag:'GSB' },
   members:[], requests:[], rulota:{}, rulotaWeeks:{}, reservations:[], rulotaAccess:[], notifs:[],
-  actions:[], actionParts:[], tasks:[], logs:[], factions:[],
+  actions:[], actionParts:[], advTasks:[], gangs:[], gangMembers:[], gangTasks:[], gangAttend:[], tasks:[], logs:[], factions:[],
   biz:[], employees:[], applications:[], empRequests:[], shifts:[], transactions:[],
   dwContracts:[], dwStock:{}, dwMoves:[], dwLaundry:[], profiles:[], profile:null, droles:[],
   blacklist:[], notes:[], taskEvents:[],
@@ -664,6 +665,29 @@ const isColider = m => m && m.familie==='mare' && rank(m).lead==='colider';
 const isLead    = m => isLider(m)||isColider(m)||isStaff(m);
 /* Lider Familia Mică: membru normal în Familia Mare, dar cu drepturi depline pe Familia Mică */
 const isMicaLead = m => m && rank(m).lead==='micalider';
+/* ---- FUNCȚII (se bifează pe profil, se văd ca insignă lângă grad) ---- */
+const FUNCTII = [
+  ['coordonator', 'Coordonator',          'a', 'coord'],
+  ['respRulota',  'Responsabil Rulotă',   'g', 'truck'],
+  ['respTask',    'Responsabil Task-uri', 'b', 'check2'],
+  ['respGang',    'Responsabil Gang-uri', 'b', 'users'],
+];
+const functiiOf = m => FUNCTII.filter(([k])=>m&&m[k]);
+/* cine conduce fiecare secțiune: conducerea + responsabilul ei */
+const canRulotaAdm = u => { u=u||me(); return !!u && (isLead(u) || !!u.respRulota); };
+const canTaskAdm   = u => { u=u||me(); return !!u && (isLead(u) || !!u.respTask); };
+const canGangAdm   = u => { u=u||me(); return !!u && (isLead(u) || !!u.respGang); };
+/* cererile de învoire și inactivitate: conducerea, Lider Fam. Mică și Coordonatorii */
+const canReqAdm = u => { u=u||me(); return !!u && (isLead(u) || isMicaLead(u) || !!u.coordonator); };
+/* cine decide o cerere: conducerea pe familia ei, plus Coordonatorii —
+   dar numai pe învoiri și inactivități, nu pe întârzieri */
+function canDecideReq(r,t){
+  const u=me(); if(!u) return false;
+  if(canEdit(t)) return true;
+  if(!u.coordonator) return false;
+  if(r.tip!=='invoire' && r.tip!=='inactivitate') return false;
+  return u.familie==='mare' || (t && t.familie===u.familie);
+}
 /* identitate (call sign / nume ilegal): conducerea oriunde, Liderul Familiei Mici doar în familia lui */
 const canIdent = (t,u) => { u=u||me(); if(!u||!t) return false; return isLead(u) || (isMicaLead(u) && t.familie==='mica'); };
 /* Syndicate: acces total, dar nu apare în organigrame, liste sau statistici */
@@ -787,7 +811,8 @@ function progress(m){ const n=needDays(m); if(!n) return 1; const el=dDiff(m.las
 /* ---- NOTIFICĂRI ---- */
 const NOTIF={
   amenda:{i:'$',c:'r'}, task:{i:'◆',c:'b'}, contract:{i:'⬢',c:'g'}, cerere:{i:'✉',c:'a'},
-  rulota:{i:'⛟',c:'g'}, warn:{i:'⚠',c:'r'}, grad:{i:'▲',c:'g'}, validare:{i:'✓',c:'g'}
+  rulota:{i:'⛟',c:'g'}, warn:{i:'⚠',c:'r'}, grad:{i:'▲',c:'g'}, validare:{i:'✓',c:'g'},
+  actiune:{i:'◎',c:'g'}, gang:{i:'◈',c:'b'}
 };
 function notify(memberId,tip,titlu,detaliu,link){
   if(!memberId) return;
@@ -795,6 +820,7 @@ function notify(memberId,tip,titlu,detaliu,link){
   S.notifs.unshift(n);
   if(typeof dbPush==='function') dbPush('notifications',{id:n.id,member_id:n.memberId,tip:n.tip,titlu:n.titlu,
     detaliu:n.detaliu||null,link:n.link||null,read:false,created:n.created});
+  if(typeof dqueue==='function') dqueue(tip,memberId,titlu,detaliu||'');
   return n;
 }
 const myNotifs = () => { const u=me(); return u?S.notifs.filter(n=>n.memberId===u.id):[]; };
@@ -933,15 +959,15 @@ const SCHED_DEADLINE_H = 23, SCHED_DEADLINE_M = 59;
 function schedWindowOpen(){ return isSunday(); }
 function canSchedule(w){
   const u=me(); if(!u) return false;
-  if(isLider(u)||isStaff(u)) return true;                 // liderul poate oricând
-  if(!isLead(u)) return false;                            // restul membrilor: niciodată
-  return schedWindowOpen() && !isConfigured(w);           // co-liderii doar în fereastra de duminică
+  // conducerea și Responsabilul Rulotă pot interveni oricând, inclusiv în timpul
+  // săptămânii, dacă se schimbă ceva; fiecare modificare târzie se trece în jurnal
+  return isLead(u) || !!u.respRulota;
 }
+/* adevărat dacă programul se umblă după ce săptămâna a pornit — doar pentru avertisment */
+const schedLate = w => isConfigured(w) && !schedWindowOpen();
 function schedWhy(w){
   if(canSchedule(w)) return '';
-  const u=me();
-  if(isLead(u)) return 'Termenul de duminică 23:59 a trecut — doar Liderul mai poate modifica programul.';
-  return 'Programul se stabilește de conducere.';
+  return 'Programul îl stabilesc conducerea și Responsabilul Rulotă.';
 }
 
 /* registru acces rulotă (familie / alte mafii) */
@@ -974,6 +1000,55 @@ function txIn_(bid,from,eid){ return S.transactions.filter(t=>t.bizId===bid && t
 const sum = arr => arr.reduce((a,t)=>a+(t.suma||0),0);
 
 /* ---- CICLU SPĂLARE BANI (săptămânal, duminică spre luni) ---- */
+/* tipurile de notificări trimise pe Discord — eticheta și pingul implicit */
+const DNOTIF = [
+  ['amenda',            'Amendă nouă',              'membru'],
+  ['amenda_declarata',  'Membru declară c-a plătit','nimeni'],
+  ['amenda_confirmata', 'Amendă confirmată',        'membru'],
+  ['actiune',           'Acțiune nouă',             'familie'],
+  ['actiune_start',     'Acțiunea a început',       'familie'],
+  ['cerere',            'Cerere de învoire nouă',   'nimeni'],
+  ['cerere_raspuns',    'Răspuns la cerere',        'membru'],
+  ['rulota',            'Rulotă (rezervări, marfă)','membru'],
+  ['task',              'Task atribuit',            'membru'],
+  ['grad',              'Avansare / retrogradare',  'membru'],
+  ['warn',              'Sancțiune',                'membru'],
+  ['contract',          'Contract nou',             'familie'],
+  ['gang',              'Gang-uri colaboratoare',   'nimeni'],
+];
+const DPING = {nimeni:'fără ping', membru:'membrul vizat', familie:'rolul familiei', here:'@here'};
+const dnCfg   = () => (S.settings.notify = S.settings.notify || {});
+const dnOn    = t => dnCfg().enabled?.[t] !== false;
+const dnPing  = t => dnCfg().ping?.[t] || (DNOTIF.find(x=>x[0]===t)||[,,'nimeni'])[2];
+const dnReady = () => !!(dnCfg().channel||'').trim();
+
+/* ---- TASK-URI DE AVANSARE (angajați sală / service) ---- */
+const ATSTAT = {
+  activ:     {t:'În desfășurare', c:'a'},
+  finalizat: {t:'Finalizat',      c:'g'},
+  esuat:     {t:'Eșuat',          c:'r'},
+  predat:    {t:'Predat',         c:'b'},
+  confirmat: {t:'Primire confirmată', c:'g'},
+};
+const ATTERMEN = [24,48,72];
+const advTasks = () => S.advTasks||[];
+/* cine poate atribui: Familia Mare, conducerea și Responsabilul Task-uri */
+const canAdvNew = u => { u=u||me(); return !!u && (isLead(u) || !!u.respTask || u.familie==='mare'); };
+/* cine mișcă un task: cel care l-a dat, conducerea, Responsabilul Task-uri */
+const canAdvMove = (t,u) => { u=u||me(); return !!u && (canTaskAdm(u) || (!!t && t.byId===u.id)); };
+const advLate = t => t.status==='activ' && t.deadline && new Date(t.deadline).getTime() < Date.now();
+const advLeft = t => { if(!t.deadline) return null; const ms=new Date(t.deadline).getTime()-Date.now();
+  const h=Math.floor(Math.abs(ms)/36e5), m=Math.floor(Math.abs(ms)%36e5/6e4);
+  return {ms, txt:(ms<0?'-':'')+h+'h '+String(m).padStart(2,'0')+'m'}; };
+const advOpen = () => advTasks().filter(t=>t.status==='activ');
+const advDone = () => advTasks().filter(t=>t.status!=='activ'&&t.status!=='confirmat');
+/* istoricul unui task */
+function advLog(t,ce){ t.events=(t.events||[]).concat([{at:new Date().toISOString(),by:(me()||{}).nume||'—',ce}]); }
+/* angajații de la sală și service, pentru căutarea după CNP */
+const advStaff = () => (S.employees||[]).filter(e=>e.active!==false);
+const advByCnp = cnp => advStaff().find(e=>String(e.cnp||'')===String(cnp));
+const bizName = id => { const b=(S.biz||[]).find(x=>x.id===id); return b?(b.shortName||b.name):(id||'—'); };
+
 const LAUNDRY_DAYS = 7;
 /* granița ciclului: luni la 00:00, ora locală — adică exact trecerea de duminică spre luni */
 function laundryBoundary(from){
@@ -1034,11 +1109,11 @@ function dbClient(){ if(!sb) sb=window.supabase.createClient(SUPA_URL,SUPA_KEY,{
 const mIn = r => ({id:r.id,cnp:r.cnp,nume:r.nume,familie:r.familie,lvl:r.lvl,callSign:r.call_sign||'',alias:r.alias||'',
   telefon:r.telefon||'',varsta:r.varsta,iban:r.iban||'',discord:r.discord_id||'',dataIntrare:r.data_intrare,
   lastRankUp:r.last_rank_up,warns:r.warns||0,status:r.status,statusUntil:r.status_until,superiorId:r.superior_id,
-  fines:r.fines||[],sanctions:r.sanctions||[],note:r.note||'',coordonator:!!r.coordonator,active:r.active!==false});
+  fines:r.fines||[],sanctions:r.sanctions||[],note:r.note||'',coordonator:!!r.coordonator,respRulota:!!r.resp_rulota,respTask:!!r.resp_task,respGang:!!r.resp_gang,active:r.active!==false});
 const mOut = m => ({id:m.id,cnp:m.cnp??null,nume:m.nume,familie:m.familie,lvl:m.lvl,call_sign:m.callSign||null,alias:m.alias||null,
   telefon:m.telefon||null,varsta:m.varsta||null,iban:m.iban||null,discord_id:m.discord||null,data_intrare:m.dataIntrare,
   last_rank_up:m.lastRankUp,warns:m.warns||0,status:m.status,status_until:m.statusUntil||null,superior_id:m.superiorId||null,
-  fines:m.fines||[],sanctions:m.sanctions||[],note:m.note||null,coordonator:!!m.coordonator,active:m.active!==false});
+  fines:m.fines||[],sanctions:m.sanctions||[],note:m.note||null,coordonator:!!m.coordonator,resp_rulota:!!m.respRulota,resp_task:!!m.respTask,resp_gang:!!m.respGang,active:m.active!==false});
 const rqIn = r => ({id:r.id,memberId:r.member_id,tip:r.tip,from:r.from_date,to:r.to_date,durata:r.durata,motiv:r.motiv||'',status:r.status,by:r.decided_by,rejectReason:r.reject_reason,created:r.created});
 const rqOut= r => ({id:r.id,member_id:r.memberId,tip:r.tip,from_date:r.from,to_date:r.to,durata:r.durata??null,motiv:r.motiv||null,status:r.status,decided_by:r.by||null,reject_reason:r.rejectReason||null,created:r.created});
 const rzIn = r => ({id:r.id,memberId:r.member_id,day:r.day,qty:r.qty,drug:r.drug||'joint',status:r.status,by:r.decided_by,created:r.created,week:r.week||null});
@@ -1077,6 +1152,32 @@ const raIn = a => ({id:a.id,day:a.day,week:a.week||'',memberId:a.member_id,kind:
 const raOut= a => ({id:a.id,day:a.day,week:a.week||null,member_id:a.memberId||null,kind:a.kind||'familie',
   faction_tag:a.faction||null,target_name:a.targetName||null,target_cnp:a.targetCnp||null,drug:a.drug||'joint',
   qty:a.qty||0,note:a.note||null,created:a.created});
+const gIn  = g => ({id:g.id,nume:g.nume,tag:g.tag||'',culoare:g.culoare||'#1ef08a',lider:g.lider||'',
+  teritoriu:g.teritoriu||'',note:g.note||'',activ:g.activ!==false,created:g.created});
+const gOut = g => ({id:g.id,nume:g.nume,tag:g.tag||null,culoare:g.culoare||'#1ef08a',lider:g.lider||null,
+  teritoriu:g.teritoriu||null,note:g.note||null,activ:g.activ!==false,created:g.created});
+const gmIn = m => ({id:m.id,gangId:m.gang_id,nume:m.nume,cnp:m.cnp,telefon:m.telefon||'',rol:m.rol||'',
+  activ:m.activ!==false,note:m.note||'',created:m.created});
+const gmOut= m => ({id:m.id,gang_id:m.gangId,nume:m.nume,cnp:m.cnp??null,telefon:m.telefon||null,rol:m.rol||null,
+  activ:m.activ!==false,note:m.note||null,created:m.created});
+const gtIn = t => ({id:t.id,gangId:t.gang_id,week:t.week,titlu:t.titlu,descriere:t.descriere||'',
+  target:t.target,done:+t.done||0,status:t.status||'activ',byName:t.by_name||'',
+  closedBy:t.closed_by||'',closedAt:t.closed_at,note:t.note||'',created:t.created});
+const gtOut= t => ({id:t.id,gang_id:t.gangId,week:t.week,titlu:t.titlu,descriere:t.descriere||null,
+  target:t.target??null,done:+t.done||0,status:t.status||'activ',by_name:t.byName||null,
+  closed_by:t.closedBy||null,closed_at:t.closedAt||null,note:t.note||null,created:t.created});
+const gaIn = a => ({id:a.id,gangId:a.gang_id,gmemberId:a.gmember_id,day:a.day,byName:a.by_name||'',note:a.note||'',created:a.created});
+const gaOut= a => ({id:a.id,gang_id:a.gangId,gmember_id:a.gmemberId,day:a.day,by_name:a.byName||null,note:a.note||null,created:a.created});
+const atIn = t => ({id:t.id,cnp:t.cnp,nume:t.nume,bizId:t.biz_id||'',employeeId:t.employee_id||null,
+  descriere:t.descriere||'',termen:+t.termen||24,nr:+t.nr||1,status:t.status||'activ',
+  byId:t.by_id||null,byName:t.by_name||'',deadline:t.deadline,doneBy:t.done_by||'',doneAt:t.done_at,
+  handedBy:t.handed_by||'',handedAt:t.handed_at,receivedBy:t.received_by||'',receivedAt:t.received_at,
+  motiv:t.motiv||'',events:t.events||[],created:t.created});
+const atOut= t => ({id:t.id,cnp:t.cnp??null,nume:t.nume,biz_id:t.bizId||null,employee_id:t.employeeId||null,
+  descriere:t.descriere||'',termen:+t.termen||24,nr:+t.nr||1,status:t.status||'activ',
+  by_id:t.byId||null,by_name:t.byName||null,deadline:t.deadline||null,done_by:t.doneBy||null,done_at:t.doneAt||null,
+  handed_by:t.handedBy||null,handed_at:t.handedAt||null,received_by:t.receivedBy||null,received_at:t.receivedAt||null,
+  motiv:t.motiv||null,events:t.events||[],created:t.created});
 const acIn = a => ({id:a.id,titlu:a.titlu,tip:a.tip||'farm',mod:a.mod||'imediat',startAt:a.start_at,
   status:a.status||'activ',createdBy:a.created_by,createdByName:a.created_by_name||'',
   finishedAt:a.finished_at||null,finishedBy:a.finished_by||'',note:a.note||'',created:a.created});
@@ -1120,6 +1221,11 @@ async function dbLoadAll(){
     rw: c.from('rulota_week').select('*').order('week',{ascending:false}).limit(12),
     ac: c.from('actions').select('*').order('start_at',{ascending:false}).limit(300),
     apa: c.from('action_participants').select('*').limit(4000),
+    at: c.from('adv_tasks').select('*').order('created',{ascending:false}).limit(600),
+    gg: c.from('gangs').select('*').order('created'),
+    gm: c.from('gang_members').select('*').limit(2000),
+    gt: c.from('gang_tasks').select('*').order('created',{ascending:false}).limit(800),
+    ga: c.from('gang_attend').select('*').order('day',{ascending:false}).limit(4000),
     nf: c.from('notifications').select('*').order('created',{ascending:false}).limit(200),
     bl: c.from('blacklist').select('*').order('created',{ascending:false}),
     nt: c.from('member_notes').select('*').order('created',{ascending:false}),
@@ -1127,18 +1233,23 @@ async function dbLoadAll(){
   };
   const R = {};
   await Promise.all(Object.entries(Q).map(async ([k, q]) => { R[k] = await q; }));
-  const {st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,ra,rw,nf,bl,nt,te,ac,apa} = R;
+  const {st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,ra,rw,nf,bl,nt,te,ac,apa,at,gg,gm,gt,ga} = R;
   const err=[st,mb,rq,ru,rz,tk,lg,fc,bz,em,ap,er,sh,tx,dc,ds,dm,dl,pf,dr,bl,nt,te].find(x=>x.error);
   if(err) throw new Error(err.error.message);
   S.factions=(fc.data||[]).map(f=>({tag:f.tag,name:f.name,slot:f.slot,color:f.color||'#8c9a93',own:f.is_own,relation:f.relation||'neutru',notes:f.notes||''}));
   if(st.data) Object.assign(S.settings,{factionName:st.data.faction_name,warnPenaltyDays:st.data.warn_penalty_days,
     warnLimit:st.data.warn_limit,ranksMare:st.data.ranks_mare,ranksMica:st.data.ranks_mica,
-    guildId:st.data.guild_id||'',autoRank:st.data.auto_rank!==false,laundryResetAt:st.data.laundry_reset_at||null,rulotaWeek:st.data.rulota_week||null});
+    guildId:st.data.guild_id||'',autoRank:st.data.auto_rank!==false,notify:st.data.notify||{},laundryResetAt:st.data.laundry_reset_at||null,rulotaWeek:st.data.rulota_week||null});
   S.members=(mb.data||[]).map(mIn);
   S.requests=(rq.data||[]).map(rqIn);
   S.reservations=(rz.data||[]).map(rzIn);
   S.rulotaAccess=(ra&&ra.data||[]).map(raIn);
   S.actions=((ac&&ac.data)||[]).map(acIn);
+  S.advTasks=((at&&at.data)||[]).map(atIn);
+  S.gangs=((gg&&gg.data)||[]).map(gIn);
+  S.gangMembers=((gm&&gm.data)||[]).map(gmIn);
+  S.gangTasks=((gt&&gt.data)||[]).map(gtIn);
+  S.gangAttend=((ga&&ga.data)||[]).map(gaIn);
   S.actionParts=((apa&&apa.data)||[]).map(apaIn);
   S.rulotaWeeks={}; ((rw&&rw.data)||[]).forEach(w=>{ S.rulotaWeeks[w.week]={week:w.week,days:w.days||{},configured:!!w.configured,by:w.by_name||'',at:w.updated_at}; });
   // dacă săptămâna curentă n-are program salvat, se preia vechea configurație globală (nemarcată ca stabilită)
@@ -1187,7 +1298,12 @@ function outTables(){
     dw_laundry:   S.dwLaundry.map(dlOut),
     rulota_access:(S.rulotaAccess||[]).map(raOut),
     actions:(S.actions||[]).map(acOut),
-    action_participants:(S.actionParts||[]).map(apaOut)
+    action_participants:(S.actionParts||[]).map(apaOut),
+    adv_tasks:(S.advTasks||[]).map(atOut),
+    gangs:(S.gangs||[]).map(gOut),
+    gang_members:(S.gangMembers||[]).map(gmOut),
+    gang_tasks:(S.gangTasks||[]).map(gtOut),
+    gang_attend:(S.gangAttend||[]).map(gaOut)
   };
 }
 let SNAP={}, CFGSNAP={};
@@ -1216,7 +1332,7 @@ async function runSync(){
     };
     cfg('settings','settings',{id:1,faction_name:S.settings.factionName,warn_penalty_days:S.settings.warnPenaltyDays,
       warn_limit:S.settings.warnLimit,ranks_mare:S.settings.ranksMare,ranks_mica:S.settings.ranksMica,
-      guild_id:S.settings.guildId||null,auto_rank:S.settings.autoRank!==false,
+      guild_id:S.settings.guildId||null,auto_rank:S.settings.autoRank!==false,notify:S.settings.notify||{},
       laundry_reset_at:S.settings.laundryResetAt||null,rulota_week:S.settings.rulotaWeek||null});
     // programul pe săptămâni: doar cine are dreptul (lider oricând, co-lider în fereastră)
     if(boss) Object.values(S.rulotaWeeks).forEach(w=>{
@@ -1242,6 +1358,11 @@ async function runSync(){
          strict UPDATE. */
       if(!boss&&k==='dw_contracts') rows=[];
       // acțiunile le scrie doar cine le gestionează; ceilalți trimit doar înscrierea lor
+      if(k==='adv_tasks'){
+        const mm=me(), adm=typeof canTaskAdm==='function'&&canTaskAdm(mm);
+        if(!adm) rows = (mm&&mm.familie==='mare') ? rows.filter(r=>r.by_id===mid) : [];
+      }
+      if(k.indexOf('gang')===0&&!(typeof canGangAdm==='function'&&canGangAdm())) rows=[];
       const actBoss = typeof canAction==='function' && canAction();
       if(!actBoss&&k==='actions') rows=[];
       if(!actBoss&&k==='action_participants') rows=rows.filter(r=>r.member_id===mid);
@@ -1307,6 +1428,33 @@ function setSync(state,msg){
   const map={pending:['⋯','Modificări nesalvate','var(--txt-3)'],saving:['◌','Se salvează…','var(--amber)'],ok:['●','Sincronizat','var(--g)'],err:['✕',msg||'Eroare','var(--red)']};
   const [i,t,c]=map[state]||map.ok;
   el.innerHTML=`<span style="color:${c}">${i}</span> <span class="dim">${esc(t)}</span>`;
+}
+
+/* ===== BOT DE NOTIFICĂRI DISCORD =====
+   Fiecare notificare din panel pleacă și pe Discord. Notificările identice trimise
+   în aceeași clipă mai multor membri (de pildă toți liderii) se string într-un
+   singur mesaj, ca să nu se spameze canalul — și atunci nu se mai dă ping nimănui. */
+const DTIP = { amenda:'amenda', grad:'grad', rulota:'rulota', task:'task',
+               cerere:'cerere_raspuns', warn:'warn', contract:'contract',
+               actiune:'actiune', gang:'gang', validare:null };
+async function dpush(tip,o){
+  try{ const c=dbClient(); if(!c||!tip) return null;
+    const {data,error}=await c.functions.invoke('discord-notify',{body:Object.assign({tip},o||{})});
+    if(error) return {error:(error.message||String(error))};
+    return data; }
+  catch(e){ return {error:String(e&&e.message||e)}; }
+}
+const DBATCH={};
+function dqueue(tip,memberId,titlu,detaliu){
+  const dt=DTIP[tip]; if(!dt) return;                     // tip fără corespondent pe Discord
+  if(typeof dnOn==='function' && (!dnOn(dt)||!dnReady())) return;   // oprit sau canal nesetat
+  const k=dt+'|'+titlu+'|'+detaliu;
+  if(!DBATCH[k]){
+    DBATCH[k]={ids:[]};
+    setTimeout(()=>{ const b=DBATCH[k]; delete DBATCH[k];
+      dpush(dt,{ memberId:b.ids.length===1?b.ids[0]:null, titlu, detaliu }); },80);
+  }
+  DBATCH[k].ids.push(memberId);
 }
 
 </script>
@@ -1573,7 +1721,7 @@ function nodeCard(m,lead,showFam){
     <div class="nm">${esc(m.nume)}</div><div class="al">"${esc(m.alias||'—')}"</div>
     ${m.status!=='activ'?`<div class="nstat ${m.status}">${STATUS[m.status].t}${m.statusUntil?' · până '+roDate(m.statusUntil):''}</div>`
       :(lateToday(m.id)?`<div class="nstat intarziere">Întârzie +${lateToday(m.id).durata||0} min</div>`:'')}
-    <div class="rk"><span>${esc(rank(m).name)}</span>${m.coordonator?'<span class="tag a" style="padding:0 5px;font-size:9px">COORD</span>':''}${showFam?famTag(m):''}
+    <div class="rk"><span>${esc(rank(m).name)}</span>${fnTags(m)}${showFam?famTag(m):''}
     ${kids?`<span class="sub-c">${ICO(open?'arrowDown':'arrowRight',10)}${kids}</span>`:''}
     ${proposedKick(m)?'<span class="tag r" style="padding:0 5px">3/3</span>':eligible(m)?`<span class="tag g" style="padding:0 5px" title="Eligibil pentru rank up">${ICO('arrowUp',11)}</span>`:m.warns?`<span class="mono" style="color:var(--amber);font-size:9.5px">${m.warns}W</span>`:''}</div></div>`;
 }
@@ -1850,7 +1998,7 @@ function taskRow(t){
 }
 
 function reqRow(r){
-  const m=byId(r.memberId), u=me(), lead=canEdit(m);
+  const m=byId(r.memberId), u=me(), lead=canDecideReq(r,m);
   const tp=REQTIPS[r.tip]||REQTIPS.invoire;
   const st=r.status==='pending'?['a','În așteptare']:r.status==='approved'?['g','Aprobată']
           :r.status==='cancelled'?['','Anulată']:['r','Respinsă'];
@@ -1947,7 +2095,7 @@ route('cereri',()=>{
 
 /* ---------- RULOTĂ ---------- */
 route('rulota',()=>{
-  const u=me(), lead=isLead(u);
+  const u=me(), lead=canRulotaAdm(u);
   const CW=curWeek(), NW=nextWeekStart();
   const pend=rzOfWeek(CW).filter(r=>r.status==='pending');
   const cfgNext=isConfigured(NW), cfgCur=isConfigured(CW);
@@ -2001,10 +2149,12 @@ route('rulota',()=>{
             <div><label class="f">Aprobat</label><div class="qnum" style="color:var(--g)">${appr}</div></div></div>
           ${rz.length?rz.map(r=>{const m=byId(r.memberId);const st=r.status==='pending'?['a','?']:r.status==='approved'?['g','✓']:['r','✕'];const dg=DRUGS[r.drug]||DRUGS.joint;
             return `<div class="flex" style="padding:6px 0;border-top:1px solid var(--line);font-size:12px"><span class="sp" style="flex:1;min-width:0"><span style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m?esc(m.nume.split(' ')[0]):'?'}</span><span class="dim" style="font-size:10.5px">${drugIco(r.drug||'joint')} ${dg.t}</span></span><span class="mono">${r.qty}</span><span class="tag ${st[0]}" style="padding:0 5px">${st[1]}</span>
-            ${lead&&r.status!=='rejected'?`<button class="btn sm" style="padding:1px 5px" data-act="rzqty" data-rid="${r.id}" title="Modifică cantitatea">${ICO('edit',12)}</button>`:''}
+            ${lead&&r.status!=='rejected'?`<button class="btn sm" style="padding:1px 5px" data-act="rzqty" data-rid="${r.id}" title="Modifică cantitatea">${ICO('edit',12)}</button>
+            <button class="btn sm" style="padding:1px 5px" data-act="rzday" data-rid="${r.id}" title="Mută în altă zi">${ICO('truck',12)}</button>`:''}
             ${lead&&r.status==='pending'?`<button class="btn p sm" style="padding:1px 6px" data-act="rzok" data-rid="${r.id}">✓</button><button class="btn d sm" style="padding:1px 6px" data-act="rzno" data-rid="${r.id}">${ICO('x',13)}</button>`:''}
             ${lead?`<button class="btn d sm" style="padding:1px 5px" data-act="rzdel" data-rid="${r.id}" title="Șterge">${ICO('trash',13)}</button>`:''}</div>`}).join(''):'<div class="dim" style="font-size:12px">Nicio cerere.</div>'}
           ${lead&&rz.some(r=>r.status==='pending')?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:10px" data-act="rzsplit" data-day="${k}" data-week="${W}">${ICO('split',12)} Împarte marfa</button>`:''}
+          ${lead&&rz.some(r=>r.status!=='rejected')?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:8px" data-act="rzmove" data-day="${k}" data-week="${W}">${ICO('truck',12)} Mută livrările</button>`:''}
           ${canReserve(k)?`<button class="btn sm" style="width:100%;justify-content:center;margin-top:10px" data-act="newrz" data-day="${k}">+ Rezervă</button>`
             :`<div class="dim" style="font-size:11.5px;margin-top:10px">${esc(rzWhy(k))}</div>`}`
         :`<div class="dim" style="font-size:12px">Rezervările se deschid cu 24h înainte.</div>`}
@@ -2120,6 +2270,11 @@ route('taskuri',()=>{
     <select class="in" id="wkf" style="width:auto">${weeks.map(w=>`<option value="${w}" ${w===wk?'selected':''}>Săptămâna ${roDate(w)}</option>`).join('')}</select></div>
   <div id="tasklist">${cur.length?cur.map(taskRow).join(''):'<div class="empty">Niciun task.</div>'}</div>`);
 });
+
+/* insignele de funcție, afișate lângă grad */
+const FNSHORT={coordonator:'COORD',respRulota:'RULOTĂ',respTask:'TASK-URI',respGang:'GANG-URI'};
+const fnTags = m => functiiOf(m).map(([k,t,c])=>
+  `<span class="tag ${c}" style="padding:0 5px;font-size:9px" title="${esc(t)}">${FNSHORT[k]}</span>`).join('');
 
 /* ---------- CALL SIGN-URI ---------- */
 let CSFAM='mare';
@@ -2313,7 +2468,8 @@ ACT.dpull=async d=>{
   try{
     const {data,error}=await dbClient().functions.invoke('discord-push',{body:{mode:'pull',memberId:m.id}});
     if(error) throw error; if(data.error) return toast(data.error,1);
-    Object.assign(m,{familie:data.aplicat.familie,coordonator:!!data.aplicat.coordonator},
+    const fn={}; FUNCTII.forEach(([k])=>{ const a=ATTRKEY[k]; if(a in data.aplicat) fn[k]=!!data.aplicat[a]; });
+    Object.assign(m,{familie:data.aplicat.familie},fn,
       data.aplicat.lvl!==undefined?{lvl:data.aplicat.lvl}:{});
     toast(m.nume+' a fost preluat de pe Discord'); render();
   }catch(e){ toast('Eroare: '+(e.message||e),1); }
@@ -2424,11 +2580,19 @@ function memberForm(m={}){ const fam=m.familie||'mare';
     <div class="fld"><label class="f">Data intrării</label>${dInput('f_di',`${m.dataIntrare||today()}`)}</div>
     <div class="fld"><label class="f">Ultim rank up</label>${dInput('f_ru',`${m.lastRankUp||today()}`)}</div>
     <div class="fld"><label class="f">Discord</label><input class="in" id="f_dc" value="${esc(m.discord||'')}"></div>
-    <div class="fld"><label class="f">Atribut</label><label class="li" style="margin:0;cursor:pointer;padding:8px 10px">
-      <input type="checkbox" id="f_coord" ${m.coordonator?'checked':''} style="accent-color:#ffb43d;width:15px;height:15px">
-      <div class="sp"><b style="font-weight:500">Coordonator</b></div></label></div>
+    <div class="fld" style="grid-column:1/-1"><label class="f">Funcții</label>
+      ${FUNCTII.map(([k,t,c])=>`<label class="li" style="margin:0 0 6px;cursor:pointer;padding:8px 10px">
+        <input type="checkbox" id="f_${k}" ${m[k]?'checked':''} style="accent-color:#1ef08a;width:15px;height:15px">
+        <div class="sp"><b style="font-weight:500">${esc(t)}</b><small>${esc(FNDESC[k]||'')}</small></div>
+        <span class="tag ${c}">funcție</span></label>`).join('')}</div>
     <div class="fld"><label class="f">Superior direct</label><select class="in" id="f_sup"><option value="">— niciunul —</option>${memberOpts(m.superiorId,x=>x.id!==m.id)}</select></div>
   </div>`; }
+const FNDESC={
+  coordonator:'creează acțiuni · aprobă învoiri și inactivități',
+  respRulota :'drepturi depline în secțiunea Rulotă, ca liderul',
+  respTask   :'drepturi depline la task-uri: validează, confirmă primirea',
+  respGang   :'drepturi depline la gang-urile colaboratoare',
+};
 /* la schimbarea familiei reîncărcăm gradele, păstrându-l pe cel curent dacă există și acolo */
 function famSwitch(o){
   const f=$('#f_fam',o), l=$('#f_lvl',o); if(!f||!l) return;
@@ -2438,9 +2602,10 @@ function famSwitch(o){
     if(keep!==cur) toast('Familia aleasă nu are gradul anterior — a fost pus '+rs.find(r=>r.lvl===keep).name+'.',1);
   };
 }
-function readForm(){ return {coordonator:$('#f_coord')?$('#f_coord').checked:false,cnp:$('#f_cnp').value?+$('#f_cnp').value:null,nume:$('#f_nume').value.trim(),telefon:$('#f_tel').value.trim(),varsta:+$('#f_var').value,iban:$('#f_iban').value.trim(),
+function readForm(){ const fn={}; FUNCTII.forEach(([k])=>{ const el=$('#f_'+k); fn[k]=el?el.checked:false; });
+  return Object.assign(fn,{cnp:$('#f_cnp').value?+$('#f_cnp').value:null,nume:$('#f_nume').value.trim(),telefon:$('#f_tel').value.trim(),varsta:+$('#f_var').value,iban:$('#f_iban').value.trim(),
   callSign:$('#f_cs').value.trim(),alias:$('#f_al').value.trim(),familie:$('#f_fam').value,lvl:+$('#f_lvl').value,
-  dataIntrare:dVal('#f_di')||today(),lastRankUp:dVal('#f_ru')||today(),discord:$('#f_dc').value.trim(),superiorId:$('#f_sup').value||null}; }
+  dataIntrare:dVal('#f_di')||today(),lastRankUp:dVal('#f_ru')||today(),discord:$('#f_dc').value.trim(),superiorId:$('#f_sup').value||null}); }
 /* Un call sign e ocupat doar de un membru activ. Dacă îl ținea cineva scos din facțiune,
    i se eliberează automat, ca să nu rămână blocat la nesfârșit. */
 function csTaken(cs,id){ return !!cs && roster().some(m=>m.callSign===cs&&m.id!==id); }
@@ -2578,7 +2743,12 @@ ACT.newreq=()=>{ const u=me();
       durata: tip==='intarziere' ? +$('#rd').value : null,
       motiv:mo,status:'pending',created:today()};
     S.requests.unshift(r);
-    log(`Cerere depusă (${REQTIPS[tip].t}) de ${byId(r.memberId).nume}`); save(); toast('Cerere depusă'); render(); }}],
+    const cm=byId(r.memberId);
+    log(`Cerere depusă (${REQTIPS[tip].t}) de ${cm.nume}`);
+    if(typeof dpush==='function') dpush('cerere',{titlu:REQTIPS[tip].t+' — '+cm.nume,
+      detaliu:esc(mo), campuri:[{n:'Perioadă',v:tip==='intarziere'?(r.durata+' zile'):(roDate(r.from)+(r.to&&r.to!==r.from?' → '+roDate(r.to):''))},
+        {n:'Familia',v:cm.familie==='mica'?'Familia Mică':'Familia Mare'}]});
+    save(); toast('Cerere depusă'); render(); }}],
   o=>{ const upd=()=>{ const tip=$('#rt',o).value;
       $('#wdur',o).style.display = tip==='intarziere'?'':'none';
       $('#wfrom',o).style.display = tip==='intarziere'?'none':'';
@@ -2590,14 +2760,17 @@ ACT.newreq=()=>{ const u=me();
             : esc(cutoffMsg(tip)))
         : 'Inactivitatea se poate depune pentru orice perioadă.'; };
     $('#rt',o).onchange=upd; upd(); });};
-ACT.reqok=d=>{ const r=S.requests.find(x=>x.id===d.rid); r.status='approved'; r.by=me().nume;
+ACT.reqok=d=>{ const r=S.requests.find(x=>x.id===d.rid); if(!r) return;
+  if(!canDecideReq(r,byId(r.memberId))) return toast('Nu ai dreptul să decizi cererea asta.',1);
+  r.status='approved'; r.by=me().nume;
   const m=byId(r.memberId); const t=today();
   if(r.tip!=='intarziere' && dDiff(r.from,t)>=0 && dDiff(t,r.to)>=0){ m.status=r.tip==='invoire'?'invoit':'inactiv'; m.statusUntil=r.to; }
   log(`Cerere APROBATĂ: ${m.nume} (${REQTIPS[r.tip].t}${r.tip==='intarziere'?' '+r.durata+' min':''})`);
   notify(r.memberId,'cerere','Cererea ta de '+REQTIPS[r.tip].t.toLowerCase()+' a fost aprobată',
     (r.tip==='intarziere'?r.durata+' min · ':roDate(r.from)+(r.to!==r.from?' — '+roDate(r.to):'')+' · ')+'de '+me().nume,'cereri');
   save(); toast('Cerere aprobată'); render(); };
-ACT.reqno=d=>{ const r=S.requests.find(x=>x.id===d.rid);
+ACT.reqno=d=>{ const r=S.requests.find(x=>x.id===d.rid); if(!r) return;
+  if(!canDecideReq(r,byId(r.memberId))) return toast('Nu ai dreptul să decizi cererea asta.',1);
   modal('Respinge cererea',`<div class="fld"><label class="f">Motivul respingerii</label><textarea class="in" id="rr"></textarea></div>`,
   [{label:'Anulează'},{label:'Respinge',cls:'d',fn:()=>{ r.status='rejected'; r.by=me().nume; r.rejectReason=$('#rr').value.trim();
     notify(r.memberId,'cerere','Cererea ta de '+REQTIPS[r.tip].t.toLowerCase()+' a fost respinsă',(r.rejectReason||'fără motiv')+' · '+me().nume,'cereri');
@@ -2675,23 +2848,64 @@ ACT.newacc=d=>{ const u=me(), cfg=dayCfg(d.day), f=fac(cfg.faction);
     log(`Acces rulotă (${(DAYS.find(x=>x[0]===d.day)||[,d.day])[1]}): ${n||cnp} — ${q} x ${DRUGS[row.drug].t}`);
     save(); toast('Acces înregistrat'); render(); }}]);};
 ACT.accdel=d=>{ const a=(S.rulotaAccess||[]).find(x=>x.id===d.aid); if(!a) return;
-  const u=me(); if(!isLead(u)&&a.memberId!==u.id) return toast('Poți șterge doar ce ai trecut tu.',1);
+  const u=me(); if(!canRulotaAdm(u)&&a.memberId!==u.id) return toast('Poți șterge doar ce ai trecut tu.',1);
   S.rulotaAccess=S.rulotaAccess.filter(x=>x.id!==d.aid); dbDel('rulota_access',d.aid);
   log(`Acces rulotă șters: ${a.targetName||a.targetCnp}`); save(); toast('Șters'); render(); };
 /* confirmarea configurării săptămânale (duminică până la 23:59) */
-ACT.cfgweek=()=>{ if(!isLead(me())) return toast('Doar conducerea poate confirma.',1);
+ACT.cfgweek=()=>{ if(!canRulotaAdm()) return toast('Doar conducerea și Responsabilul Rulotă pot confirma.',1);
   S.settings.rulotaWeek=nextWeekStart();
   log(`Rulotă: zilele pentru săptămâna ${roDate(nextWeekStart())} au fost stabilite`);
   save(); toast('Săptămână confirmată'); render(); };
-ACT.rzdel=d=>{ if(!isLead(me())) return toast('Doar conducerea poate șterge.',1);
+ACT.rzdel=d=>{ if(!canRulotaAdm()) return toast('Doar conducerea și Responsabilul Rulotă pot șterge.',1);
   const r=S.reservations.find(x=>x.id===d.rid); if(!r) return;
   confirmBox('Șterge rezervarea','Cererea va fi ștearsă definitiv din istoric.',()=>{
     S.reservations=S.reservations.filter(x=>x.id!==d.rid); dbDel('reservations',d.rid);
     log(`Rezervare ștearsă: ${byId(r.memberId)?.nume||'—'} — ${r.qty}`); save(); toast('Ștearsă'); render(); },1);};
 
+/* repartizarea livrărilor se poate schimba și în timpul săptămânii:
+   o rezervare mutată individual, sau toate livrările unei zile mutate în bloc */
+ACT.rzday=d=>{ const r=S.reservations.find(x=>x.id===d.rid); if(!r) return;
+  if(!canRulotaAdm()) return toast('Doar conducerea și Responsabilul Rulotă mută livrările.',1);
+  const m=byId(r.memberId), w=rzWeek(r);
+  modal('Mută livrarea — '+(m?m.nume:'—'),`
+    <div class="dim" style="font-size:12.5px;margin-bottom:12px">Acum: <b>${esc(dayNm(r.day))} ${roDate(dayDateOf(r.day,w))}</b> · ${r.qty} x ${esc((DRUGS[r.drug]||DRUGS.joint).t)}</div>
+    <div class="fld"><label class="f">Mută în ziua</label><select class="in" id="zd">
+      ${DAYS.map(([k,nm])=>`<option value="${k}" ${k===r.day?'selected':''}>${nm} ${roDate(dayDateOf(k,w))} — ${DESTS[dayCfg(k,w).dest].t}</option>`).join('')}
+    </select></div>`,
+  [{label:'Anulează'},{label:'Mută',cls:'p',fn:()=>{ const nd=$('#zd').value;
+    if(nd===r.day) return true;
+    const old=r.day; r.day=nd; r.movedBy=me().nume;
+    log(`Livrare mutată: ${m?m.nume:'—'} ${dayNm(old)} → ${dayNm(nd)}`);
+    notify(r.memberId,'rulota','Livrarea ta a fost mutată',
+      dayNm(old)+' → '+dayNm(nd)+' '+roDate(dayDateOf(nd,w))+' · de '+me().nume,'rulota');
+    save(); toast('Mutată în '+dayNm(nd)); render(); }}]);};
+
+ACT.rzmove=d=>{ if(!canRulotaAdm()) return toast('Doar conducerea și Responsabilul Rulotă mută livrările.',1);
+  const w=d.week||curWeek(), src=d.day;
+  const toate=rzDay(src,w).filter(r=>r.status!=='rejected');
+  if(!toate.length) return toast('Nicio livrare în ziua asta.',1);
+  modal('Mută livrările din '+dayNm(src),`
+    <div class="dim" style="font-size:12.5px;margin-bottom:12px">${toate.length} ${toate.length===1?'livrare':'livrări'} în <b>${esc(dayNm(src))} ${roDate(dayDateOf(src,w))}</b>.</div>
+    <div class="fld"><label class="f">Pentru cine</label><select class="in" id="zf">
+      <option value="">Toată lumea (${toate.length})</option>
+      <option value="mare">Doar Familia Mare (${toate.filter(r=>(byId(r.memberId)||{}).familie==='mare').length})</option>
+      <option value="mica">Doar Familia Mică (${toate.filter(r=>(byId(r.memberId)||{}).familie==='mica').length})</option>
+    </select></div>
+    <div class="fld"><label class="f">Mută în ziua</label><select class="in" id="zd">
+      ${DAYS.filter(([k])=>k!==src).map(([k,nm])=>`<option value="${k}">${nm} ${roDate(dayDateOf(k,w))} — ${DESTS[dayCfg(k,w).dest].t}</option>`).join('')}
+    </select></div>`,
+  [{label:'Anulează'},{label:'Mută',cls:'p',fn:()=>{ const fam=$('#zf').value, nd=$('#zd').value;
+    const list=toate.filter(r=>!fam||(byId(r.memberId)||{}).familie===fam);
+    if(!list.length){ toast('Nicio livrare de mutat.',1); return false; }
+    list.forEach(r=>{ r.day=nd; r.movedBy=me().nume;
+      notify(r.memberId,'rulota','Livrarea ta a fost mutată',
+        dayNm(src)+' → '+dayNm(nd)+' '+roDate(dayDateOf(nd,w))+' · de '+me().nume,'rulota'); });
+    log(`Livrări mutate în bloc: ${list.length} din ${dayNm(src)} în ${dayNm(nd)}${fam?' ('+(fam==='mica'?'Familia Mică':'Familia Mare')+')':''}`);
+    save(); toast(list.length+' livrări mutate în '+dayNm(nd)); render(); }}]);};
+
 /* conducerea ajustează cantitatea unei cereri, ca să ajungă marfa la toți */
 ACT.rzqty=d=>{ const r=S.reservations.find(x=>x.id===d.rid); if(!r) return;
-  if(!isLead(me())) return toast('Doar conducerea poate modifica cantitățile.',1);
+  if(!canRulotaAdm()) return toast('Doar conducerea și Responsabilul Rulotă modifică cantitățile.',1);
   const m=byId(r.memberId), dg=DRUGS[r.drug]||DRUGS.joint;
   modal('Cantitate — '+(m?m.nume:'—'),`
     <div class="dim" style="font-size:12.5px;margin-bottom:12px">${esc(dayNm(r.day))} · ${esc(dg.t)} · cerut inițial <b class="mono">${r.qtyCerut??r.qty}</b></div>
@@ -2707,7 +2921,7 @@ ACT.rzqty=d=>{ const r=S.reservations.find(x=>x.id===d.rid); if(!r) return;
     save(); toast('Cantitate actualizată'); render(); }}]);};
 
 /* împarte o cantitate disponibilă între cererile în așteptare dintr-o zi */
-ACT.rzsplit=d=>{ if(!isLead(me())) return toast('Doar conducerea poate împărți marfa.',1);
+ACT.rzsplit=d=>{ if(!canRulotaAdm()) return toast('Doar conducerea și Responsabilul Rulotă împart marfa.',1);
   const w=d.week||curWeek(), list=rzDay(d.day,w).filter(r=>r.status==='pending');
   if(!list.length) return toast('Nicio cerere în așteptare pentru ziua asta.',1);
   const cerut=list.reduce((a,b)=>a+(+b.qty||0),0);
@@ -3698,10 +3912,14 @@ function setGrade(){
 }
 
 /* ---------- DISCORD ---------- */
+/* numele atributului pe partea de Discord ↔ cheia funcției din panel */
+const ATTRKEY={coordonator:'coordonator',respRulota:'resp_rulota',respTask:'resp_task',respGang:'resp_gang'};
+const KEYATTR=Object.fromEntries(Object.entries(ATTRKEY).map(([k,v])=>[v,k]));
+
 function setDiscord(){
   const mapped=S.droles.filter(r=>r.familie||r.attr), unmapped=S.droles.filter(r=>!r.familie&&!r.attr);
-  const gradeOpts=(r)=>`<optgroup label="Atribut (nu schimbă gradul)">
-      <option value="attr:coordonator" ${r.attr==='coordonator'?'selected':''}>Marchează drept Coordonator</option></optgroup>
+  const gradeOpts=(r)=>`<optgroup label="Funcție (nu schimbă gradul)">
+      ${FUNCTII.map(([k,t])=>`<option value="attr:${ATTRKEY[k]}" ${r.attr===ATTRKEY[k]?'selected':''}>Marchează drept ${esc(t)}</option>`).join('')}</optgroup>
     <optgroup label="Doar familia (fără grad)">
       <option value="mare:" ${r.familie==='mare'&&r.lvl==null?'selected':''}>Marchează Familia Mare</option>
       <option value="mica:" ${r.familie==='mica'&&r.lvl==null?'selected':''}>Marchează Familia Mică</option></optgroup>`
@@ -3728,6 +3946,20 @@ function setDiscord(){
         <button class="btn sm" data-act="dsyncall">Discord → Panel</button>
         <button class="btn p sm" data-act="dpushall">Panel → Discord</button></div>
       <div class="dim" style="font-size:11.5px;margin-top:8px">Necesită un bot de Discord adăugat în server și secretul <span class="mono">DISCORD_BOT_TOKEN</span> setat în Supabase.</div></div>
+    <div class="card" style="padding:18px"><div class="sec-h"><h3>Bot de notificări</h3><div class="sp"></div>
+      <span class="tag ${dnReady()?'g':'r'}">${dnReady()?'pornit':'canal nesetat'}</span></div>
+      <div class="dim" style="font-size:12.5px;margin-bottom:12px">Tot ce se întâmplă în panel ajunge pe Discord, în canalul de mai jos, cu ping către cine trebuie.</div>
+      <div class="fld"><label class="f">ID-ul canalului de notificări</label>
+        <input class="in" value="${esc(dnCfg().channel||'')}" placeholder="click dreapta pe canal → Copy Channel ID" data-act="setnchan"></div>
+      ${dnReady()?`<button class="btn sm" data-act="ntest" style="margin-bottom:14px">Trimite un mesaj de test</button>`:''}
+      <div class="hr" style="margin:4px 0 12px"></div>
+      <div style="max-height:340px;overflow:auto">${DNOTIF.map(([t,eticheta])=>`
+        <div class="li"><div class="switch sm ${dnOn(t)?'on':''}" data-act="ntoggle" data-t="${t}"><i></i></div>
+          <div class="sp"><b>${esc(eticheta)}</b></div>
+          <select class="in sm" style="width:140px" data-act="nping" data-t="${t}" ${dnOn(t)?'':'disabled'}>
+            ${Object.entries(DPING).map(([k,v])=>`<option value="${k}" ${dnPing(t)===k?'selected':''}>${v}</option>`).join('')}
+          </select></div>`).join('')}</div>
+      <div class="dim" style="font-size:11.5px;margin-top:10px">Botul trebuie să aibă voie să scrie și să menționeze în canalul respectiv. Mențiunile scrise de membri în text (motive, descrieri) sunt neutralizate automat — doar panelul decide cine primește ping.</div></div>
     <div class="card" style="padding:18px"><div class="sec-h"><h3>Cum funcționează</h3></div>
       <div class="muted" style="font-size:12.5px;line-height:1.7">
         1. Pui Guild ID-ul serverului.<br>
@@ -3745,6 +3977,16 @@ function setDiscord(){
   </tbody></table></div>
   <div class="dim" style="font-size:12px;margin-top:12px">Role ID se copiază din Discord: Server Settings → Roles → click dreapta pe rol → Copy Role ID.</div>`;
 }
+ACT.setnchan=(d,el)=>{ dnCfg().channel=el.value.trim();
+  log('Canal de notificări Discord actualizat'); save(); toast(dnReady()?'Canal salvat':'Canal șters'); render(); };
+ACT.ntoggle=d=>{ const c=dnCfg(); c.enabled=c.enabled||{}; c.enabled[d.t]=!dnOn(d.t);
+  save(); render(); };
+ACT.nping=(d,el)=>{ const c=dnCfg(); c.ping=c.ping||{}; c.ping[d.t]=el.value; save(); toast('Salvat'); };
+ACT.ntest=async()=>{ toast('Trimit...');
+  const r=await dpush('test',{titlu:'Merge',detaliu:'Botul de notificări e legat corect la canalul ăsta. De aici încolo primești aici amenzile, acțiunile, rulota și task-urile.',subsol:me().nume});
+  if(r&&r.error) modal('Discord a refuzat mesajul',`<div class="dim" style="font-size:13px">${esc(r.error)}</div>
+    <div class="dim" style="font-size:12.5px;margin-top:12px">Verifică: botul e în server, vede canalul, are dreptul <b>Send Messages</b> și <b>Embed Links</b>, iar ID-ul canalului e corect.</div>`,[{label:'Am înțeles',cls:'p'}]);
+  else toast('Trimis pe Discord'); };
 ACT.setguild=(d,el)=>{ S.settings.guildId=el.value.trim(); log('Guild ID Discord actualizat'); save(); toast('Salvat'); };
 ACT.toggleauto=()=>{ S.settings.autoRank=S.settings.autoRank===false; log(`Grade automate din Discord: ${S.settings.autoRank?'PORNIT':'OPRIT'}`); save(); render(); };
 ACT.drname=(d,el)=>{ const r=S.droles.find(x=>x.roleId===d.rid); if(r){ r.roleName=el.value.trim(); save(); toast('Salvat'); } };
@@ -4161,7 +4403,7 @@ ACT.anew = () => {
       };
       S.actions.unshift(a);
       log(`Acțiune creată: ${a.titlu} (${ATIP[a.tip].t}) — ${a.mod === 'programat' ? 'programată ' + roDT(a.startAt) : 'pornită acum'}`);
-      roster().forEach(x => { if (x.id !== u.id) notify(x.id, 'contract', 'Acțiune nouă: ' + a.titlu,
+      roster().forEach(x => { if (x.id !== u.id) notify(x.id, 'actiune', 'Acțiune nouă: ' + a.titlu,
         ATIP[a.tip].t + ' · ' + (a.mod === 'programat' ? 'începe ' + roDT(a.startAt) : 'a pornit acum'), 'actiuni'); });
       save(); toast('Acțiune creată'); ATAB = 'active'; render();
     }
@@ -4256,11 +4498,461 @@ ACT.adel = d => {
 setInterval(() => {
   if (!S.actions || !S.actions.length) return;
   let schimbat = false;
+  const pornite = [];
   S.actions.forEach(a => {
-    if (a.status === 'programat' && actStarted(a)) { a.status = 'activ'; schimbat = true; }
+    if (a.status === 'programat' && actStarted(a)) { a.status = 'activ'; schimbat = true; pornite.push(a); }
   });
-  if (schimbat) { if (canAction()) save(); if (location.hash.slice(1).split('/')[0] === 'actiuni') render(); }
+  if (schimbat) {
+    if (canAction()) {
+      save();
+      // un singur panel (al conducerii) anunță pe Discord, ca să nu plece mesajul de N ori
+      pornite.forEach(a => { if (typeof dpush === 'function')
+        dpush('actiune_start', { titlu: a.titlu, detaliu: ATIP[a.tip].t + ' · a început acum' +
+          (a.loc ? ' · ' + a.loc : ''), subsol: 'programată de ' + (a.createdByName || '—') }); });
+    }
+    if (location.hash.slice(1).split('/')[0] === 'actiuni') render();
+  }
 }, 30000);
+
+</script>
+<script>
+/* ===== TASK-URI DE AVANSARE — angajații de la sală și service =====
+   Le atribuie membrii Familiei Mari, fără să mai treacă prin manageri.
+   Drumul unui task: În desfășurare → Finalizat / Eșuat → Predat → Primire confirmată. */
+
+let ADVTAB='active', ADVLOC='', ADVQ='';
+
+/* ---- formularul de task ---- */
+function advForm(t){ t=t||{};
+  return `<div class="grid g2">
+    <div class="fld"><label class="f">CNP</label>
+      <input class="in" id="t_cnp" inputmode="numeric" value="${t.cnp||''}" placeholder="caută în CV-uri după CNP" autocomplete="off">
+      <div class="dim" id="t_hit" style="font-size:11.5px;margin-top:5px">Scrie CNP-ul și completez restul din CV-uri.</div></div>
+    <div class="fld"><label class="f">Nume și prenume</label>
+      <input class="in" id="t_nume" value="${esc(t.nume||'')}" placeholder="ex: Andrei Popescu"></div>
+    <div class="fld"><label class="f">Locul de muncă</label>
+      <select class="in" id="t_biz">${(S.biz||[]).map(b=>`<option value="${b.id}" ${t.bizId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}</select></div>
+    <div class="fld"><label class="f">Numărul task-ului</label>
+      <select class="in" id="t_nr">${[1,2,3].map(n=>`<option value="${n}" ${+t.nr===n?'selected':''}>Task ${n}</option>`).join('')}</select></div>
+    <div class="fld"><label class="f">Termen-limită</label>
+      <select class="in" id="t_term">${ATTERMEN.map(h=>`<option value="${h}" ${+t.termen===h?'selected':''}>${h} ore</option>`).join('')}</select></div>
+    <div class="fld" style="grid-column:1/-1"><label class="f">Descrierea task-ului</label>
+      <textarea class="in" id="t_desc" rows="3" placeholder="ce are de făcut">${esc(t.descriere||'')}</textarea></div>
+  </div>`;
+}
+/* căutarea după CNP completează numele și locul de muncă */
+function advBind(o){
+  const c=$('#t_cnp',o), n=$('#t_nume',o), bz=$('#t_biz',o), hit=$('#t_hit',o);
+  if(!c) return;
+  const look=()=>{ const v=c.value.trim(); if(!v){ hit.textContent='Scrie CNP-ul și completez restul din CV-uri.'; hit.style.color=''; return; }
+    const e=advByCnp(v);
+    if(e){ n.value=e.nume; if(e.bizId) bz.value=e.bizId;
+      hit.innerHTML='Găsit în CV-uri: <b style="color:var(--g)">'+esc(e.nume)+'</b> · '+esc(bizName(e.bizId));
+    } else { hit.textContent='CNP-ul nu e în CV-uri — scrie numele de mână.'; hit.style.color='var(--amber)'; } };
+  c.oninput=look; look();
+}
+function advRead(){
+  const nume=$('#t_nume').value.trim(), desc=$('#t_desc').value.trim();
+  if(!nume){ toast('Numele e obligatoriu.',1); return null; }
+  if(!desc){ toast('Descrierea task-ului e obligatorie.',1); return null; }
+  const cnp=$('#t_cnp').value.trim();
+  return { cnp:cnp?+cnp:null, nume, bizId:$('#t_biz').value, descriere:desc,
+           termen:+$('#t_term').value, nr:+$('#t_nr').value,
+           employeeId:(advByCnp(cnp)||{}).id||null };
+}
+
+/* ---- un rând de task ---- */
+function advRow(t){
+  const st=ATSTAT[t.status]||ATSTAT.activ, u=me(), move=canAdvMove(t,u), adm=canTaskAdm(u);
+  const left=advLeft(t), tarziu=advLate(t);
+  const cronometru = t.status==='activ'&&left
+    ? `<span class="tag ${tarziu?'r':(left.ms<6*36e5?'a':'')}" title="termen ${new Date(t.deadline).toLocaleString('ro-RO')}">${tarziu?'depășit cu ':''}${left.txt}</span>` : '';
+  const linie=[bizName(t.bizId), 'Task '+t.nr, t.termen+'h', 'dat de '+(t.byName||'—')];
+  if(t.doneBy)     linie.push((t.status==='esuat'?'eșuat':'finalizat')+' de '+t.doneBy);
+  if(t.handedBy)   linie.push('predat de '+t.handedBy);
+  if(t.receivedBy) linie.push('primit de '+t.receivedBy);
+  return `<div class="li"><span class="tag ${t.nr===1?'g':t.nr===2?'a':'b'}" style="min-width:62px;justify-content:center">Task ${t.nr}</span>
+    <div class="sp"><b>${esc(t.nume)}</b> <span class="mono dim" style="font-size:11px">${t.cnp||''}</span>
+      <small>${esc(t.descriere)}</small>
+      <small class="dim">${linie.map(esc).join(' · ')}</small>
+      ${t.motiv?`<small style="color:var(--red)">motiv: ${esc(t.motiv)}</small>`:''}</div>
+    ${cronometru}<span class="tag ${st.c}">${st.t}</span>
+    ${move&&t.status==='activ'?`<button class="btn p sm" data-act="advdone" data-id="${t.id}">Finalizat</button>
+      <button class="btn d sm" data-act="advfail" data-id="${t.id}">Eșuat</button>`:''}
+    ${move&&t.status==='finalizat'?`<button class="btn p sm" data-act="advhand" data-id="${t.id}">Predat</button>`:''}
+    ${adm&&t.status==='predat'?`<button class="btn p sm" data-act="advrecv" data-id="${t.id}">Confirmă primirea</button>`:''}
+    <button class="btn sm" data-act="advhist" data-id="${t.id}" title="Istoric">${ICO('clock',13)}</button>
+    ${adm?`<button class="btn d sm" data-act="advdel" data-id="${t.id}" title="Șterge">${ICO('trash',13)}</button>`:''}</div>`;
+}
+
+route('avansare',()=>{
+  const u=me(); if(!u) return '';
+  const toate=advTasks();
+  const q=ADVQ.toLowerCase().trim();
+  const filtru=t=>(!ADVLOC||t.bizId===ADVLOC)&&(!q||String(t.cnp||'').includes(q)||t.nume.toLowerCase().includes(q)||(t.descriere||'').toLowerCase().includes(q));
+  const grupe={
+    active:   toate.filter(t=>t.status==='activ'),
+    predare:  toate.filter(t=>t.status==='finalizat'||t.status==='predat'),
+    istoric:  toate.filter(t=>t.status==='confirmat'||t.status==='esuat'),
+  };
+  const list=(grupe[ADVTAB]||[]).filter(filtru);
+  const tarzii=grupe.active.filter(advLate).length;
+
+  return H('Task-uri de avansare','Angajații de la sală și service')+P(`
+  <div class="grid g4" style="margin-bottom:18px">
+    <div class="stat"><div class="k">În desfășurare</div><div class="v" style="color:var(--amber)">${grupe.active.length}</div>
+      <div class="d">${tarzii?tarzii+' cu termen depășit':'toate în termen'}</div></div>
+    <div class="stat"><div class="k">De predat / predate</div><div class="v" style="color:var(--blue)">${grupe.predare.length}</div>
+      <div class="d">${toate.filter(t=>t.status==='predat').length} așteaptă confirmarea</div></div>
+    <div class="stat acc"><div class="k">Confirmate</div><div class="v">${toate.filter(t=>t.status==='confirmat').length}</div></div>
+    <div class="stat"><div class="k">Eșuate</div><div class="v" style="color:var(--red)">${toate.filter(t=>t.status==='esuat').length}</div></div>
+  </div>
+
+  <div class="sec-h"><h3>Task-uri</h3><div class="sp"></div>
+    <select class="in sm" style="width:auto" data-act="advloc">
+      <option value="">Toate locurile</option>
+      ${(S.biz||[]).map(b=>`<option value="${b.id}" ${ADVLOC===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+    </select>
+    <input class="in sm" style="width:190px" placeholder="caută CNP sau nume" value="${esc(ADVQ)}" data-act="advq">
+    ${canAdvNew(u)?`<button class="btn p sm" data-act="advnew">+ Adaugă task</button>`:''}</div>
+
+  <div class="tabs">
+    <div class="tab ${ADVTAB==='active'?'on':''}" data-act="advtab" data-t="active">În desfășurare (${grupe.active.length})</div>
+    <div class="tab ${ADVTAB==='predare'?'on':''}" data-act="advtab" data-t="predare">De predat (${grupe.predare.length})</div>
+    <div class="tab ${ADVTAB==='istoric'?'on':''}" data-act="advtab" data-t="istoric">Istoric (${grupe.istoric.length})</div>
+  </div>
+  <div class="card" style="padding:14px">
+    ${list.length?list.map(advRow).join('')
+      :`<div class="empty">${toate.length?'Niciun task aici.':'Niciun task atribuit încă.'}</div>`}
+  </div>`);
+});
+
+/* ---- acțiuni ---- */
+ACT.advtab=d=>{ ADVTAB=d.t; render(); };
+ACT.advloc=(d,el)=>{ ADVLOC=el.value; render(); };
+ACT.advq=(d,el)=>{ ADVQ=el.value; RENDER_KEEP=$('#main')?$('#main').scrollTop:0; render();
+  const i=$('[data-act="advq"]'); if(i){ i.focus(); i.setSelectionRange(i.value.length,i.value.length); } };
+
+ACT.advnew=()=>{ const u=me();
+  if(!canAdvNew(u)) return toast('Task-urile le atribuie Familia Mare.',1);
+  modal('Adaugă task', advForm(), [{label:'Anulează'},{label:'Atribuie',cls:'p',fn:()=>{
+    const v=advRead(); if(!v) return false;
+    const t=Object.assign({id:uid(),status:'activ',byId:u.id,byName:u.nume,
+      deadline:new Date(Date.now()+v.termen*36e5).toISOString(),
+      doneBy:'',doneAt:null,handedBy:'',handedAt:null,receivedBy:'',receivedAt:null,motiv:'',
+      events:[],created:new Date().toISOString()},v);
+    advLog(t,'Task atribuit');
+    S.advTasks.unshift(t);
+    log(`Task de avansare atribuit: ${t.nume} (${bizName(t.bizId)}, Task ${t.nr}, ${t.termen}h)`);
+    if(typeof dpush==='function') dpush('task',{titlu:'Task '+t.nr+' — '+t.nume,
+      detaliu:t.descriere, campuri:[{n:'Loc',v:bizName(t.bizId)},{n:'Termen',v:t.termen+' ore'},{n:'Dat de',v:u.nume}]});
+    save(); toast('Task atribuit'); ADVTAB='active'; render(); }}], advBind);
+};
+
+ACT.advdone=d=>{ const t=advTasks().find(x=>x.id===d.id); if(!t) return;
+  if(!canAdvMove(t)) return toast('Doar cel care l-a dat, conducerea sau Responsabilul Task-uri.',1);
+  confirmBox('Task finalizat',`Task ${t.nr} al lui <b>${esc(t.nume)}</b> trece pe <b>Finalizat</b>. Urmează predarea.`,()=>{
+    t.status='finalizat'; t.doneBy=me().nume; t.doneAt=new Date().toISOString();
+    advLog(t,'Marcat finalizat');
+    log(`Task de avansare finalizat: ${t.nume} (Task ${t.nr})`);
+    save(); toast('Finalizat'); render(); });};
+
+ACT.advfail=d=>{ const t=advTasks().find(x=>x.id===d.id); if(!t) return;
+  if(!canAdvMove(t)) return toast('Doar cel care l-a dat, conducerea sau Responsabilul Task-uri.',1);
+  modal('Task eșuat',`<div class="dim" style="font-size:12.5px;margin-bottom:12px">Task ${t.nr} al lui <b>${esc(t.nume)}</b>.</div>
+    <div class="fld"><label class="f">De ce a eșuat</label><textarea class="in" id="t_m" rows="2"></textarea></div>`,
+  [{label:'Anulează'},{label:'Marchează eșuat',cls:'d',fn:()=>{
+    t.status='esuat'; t.doneBy=me().nume; t.doneAt=new Date().toISOString(); t.motiv=$('#t_m').value.trim();
+    advLog(t,'Marcat eșuat'+(t.motiv?': '+t.motiv:''));
+    log(`Task de avansare eșuat: ${t.nume} (Task ${t.nr})`);
+    save(); toast('Marcat eșuat'); render(); }}]);};
+
+ACT.advhand=d=>{ const t=advTasks().find(x=>x.id===d.id); if(!t) return;
+  if(!canAdvMove(t)) return toast('Doar cel care l-a dat, conducerea sau Responsabilul Task-uri.',1);
+  confirmBox('Task predat',`Confirmi că ai predat task-ul lui <b>${esc(t.nume)}</b> mai departe? Rămâne la conducere de confirmat primirea.`,()=>{
+    t.status='predat'; t.handedBy=me().nume; t.handedAt=new Date().toISOString();
+    advLog(t,'Predat');
+    log(`Task de avansare predat: ${t.nume} (Task ${t.nr})`);
+    if(typeof dpush==='function') dpush('task',{titlu:'Task predat — '+t.nume,
+      detaliu:'Task '+t.nr+' · '+bizName(t.bizId)+' · predat de '+me().nume+'. Așteaptă confirmarea primirii.'});
+    save(); toast('Predat'); render(); });};
+
+ACT.advrecv=d=>{ const t=advTasks().find(x=>x.id===d.id); if(!t) return;
+  if(!canTaskAdm()) return toast('Primirea o confirmă conducerea sau Responsabilul Task-uri.',1);
+  confirmBox('Confirmă primirea',`Confirmi că ai primit task-ul lui <b>${esc(t.nume)}</b>? Trece în istoric.`,()=>{
+    t.status='confirmat'; t.receivedBy=me().nume; t.receivedAt=new Date().toISOString();
+    advLog(t,'Primire confirmată');
+    log(`Task de avansare — primire confirmată: ${t.nume} (Task ${t.nr}) de ${me().nume}`);
+    save(); toast('Confirmat'); ADVTAB='istoric'; render(); });};
+
+ACT.advdel=d=>{ const t=advTasks().find(x=>x.id===d.id); if(!t) return;
+  if(!canTaskAdm()) return toast('Doar conducerea și Responsabilul Task-uri pot șterge.',1);
+  confirmBox('Șterge task-ul',`Task ${t.nr} al lui <b>${esc(t.nume)}</b> va fi șters definitiv, cu tot istoricul.`,()=>{
+    S.advTasks=advTasks().filter(x=>x.id!==t.id); dbDel('adv_tasks',t.id);
+    log(`Task de avansare șters: ${t.nume} (Task ${t.nr})`); save(); toast('Șters'); render(); },1);};
+
+ACT.advhist=d=>{ const t=advTasks().find(x=>x.id===d.id); if(!t) return;
+  const ev=(t.events||[]);
+  modal('Istoric — '+t.nume,`
+    <div class="dim" style="font-size:12.5px;margin-bottom:12px">Task ${t.nr} · ${esc(bizName(t.bizId))} · termen ${t.termen}h</div>
+    ${ev.length?ev.map(e=>`<div class="li"><div class="sp"><b>${esc(e.ce)}</b>
+      <small>${esc(e.by)} · ${new Date(e.at).toLocaleString('ro-RO')}</small></div></div>`).join('')
+      :'<div class="empty">Fără istoric.</div>'}`,
+  [{label:'Închide',cls:'p'}]);};
+
+</script>
+<script>
+/* ===== GANG-URI COLABORATOARE =====
+   Evidența noastră despre gang-urile cu care lucrăm: membrii lor (introduși manual,
+   fără acces la panel), task-urile săptămânale, prezențele pe teritoriu și istoricul. */
+
+let GTAB='membri', GSEL='', GWEEK='';
+
+const gangs       = () => S.gangs||[];
+const gangById    = id => gangs().find(g=>g.id===id);
+const gangMem     = gid => (S.gangMembers||[]).filter(m=>m.gangId===gid);
+const gangMemById = id => (S.gangMembers||[]).find(m=>m.id===id);
+const gangTk      = (gid,w) => (S.gangTasks||[]).filter(t=>t.gangId===gid&&(!w||t.week===w));
+const gangAtt     = (gid,w) => (S.gangAttend||[]).filter(a=>a.gangId===gid&&(!w||weekOf(a.day)===w));
+const gWeek       = () => GWEEK||weekStart();
+const GTSTAT = {activ:{t:'În lucru',c:'a'}, indeplinit:{t:'Îndeplinit',c:'g'}, ratat:{t:'Ratat',c:'r'}};
+/* prezențele unui membru de gang în săptămâna dată */
+const gangAttOf = (mid,w) => (S.gangAttend||[]).filter(a=>a.gmemberId===mid&&(!w||weekOf(a.day)===w));
+
+route('ganguri',()=>{
+  const u=me(), adm=canGangAdm(u);
+  const list=gangs();
+  if(!GSEL||!gangById(GSEL)) GSEL=(list[0]||{}).id||'';
+  const g=gangById(GSEL);
+  const W=gWeek();
+
+  const header = `<div class="sec-h"><h3>Gang-uri</h3><div class="sp"></div>
+    ${adm?`<button class="btn p sm" data-act="gnew">+ Adaugă gang</button>`:''}</div>
+    <div class="tabs" style="flex-wrap:wrap">${list.map(x=>`
+      <div class="tab ${x.id===GSEL?'on':''}" data-act="gsel" data-id="${x.id}">
+        <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${esc(x.culoare)};margin-right:6px"></span>
+        ${esc(x.nume)}${x.tag?` <span class="mono dim">[${esc(x.tag)}]</span>`:''}
+        ${x.activ?'':'<span class="tag r" style="margin-left:6px;padding:0 5px;font-size:9px">INACTIV</span>'}</div>`).join('')
+      ||'<div class="dim" style="padding:10px 2px;font-size:12.5px">Niciun gang adăugat încă.</div>'}</div>`;
+
+  if(!g) return H('Gang-uri colaboratoare','Colaborări externe')+P(header+
+    `<div class="card" style="padding:34px;text-align:center"><div class="empty">
+      ${adm?'Adaugă primul gang cu care colaborați.':'Conducerea nu a adăugat încă niciun gang.'}</div></div>`);
+
+  const mem=gangMem(g.id), activi=mem.filter(m=>m.activ), inactivi=mem.filter(m=>!m.activ);
+  const tk=gangTk(g.id,W), tkAll=gangTk(g.id);
+  const att=gangAtt(g.id,W);
+  const prezMembri=new Set(att.map(a=>a.gmemberId)).size;
+
+  /* ---- MEMBRI ---- */
+  const mRow=m=>{ const pz=gangAttOf(m.id,W).length, tot=gangAttOf(m.id).length;
+    return `<div class="li">
+      <span class="tag ${m.activ?'g':'r'}" style="min-width:66px;justify-content:center">${m.activ?'activ':'inactiv'}</span>
+      <div class="sp"><b>${esc(m.nume)}</b> <span class="mono dim" style="font-size:11px">${m.cnp||''}</span>
+        <small>${[m.rol,m.telefon].filter(Boolean).map(esc).join(' · ')||'—'}</small>
+        ${m.note?`<small class="dim">${esc(m.note)}</small>`:''}</div>
+      <span class="tag ${pz?'g':''}" title="prezențe săptămâna asta">${pz} pz</span>
+      <span class="mono dim" style="font-size:11px" title="prezențe în total">${tot} total</span>
+      ${adm?`<button class="btn sm" data-act="gmpz" data-id="${m.id}">+ Prezență</button>
+        <button class="btn sm" data-act="gmedit" data-id="${m.id}">${ICO('edit',12)}</button>
+        <button class="btn sm" data-act="gmtog" data-id="${m.id}">${m.activ?'Inactiv':'Activ'}</button>
+        <button class="btn d sm" data-act="gmdel" data-id="${m.id}">${ICO('trash',13)}</button>`:''}</div>`;};
+
+  const paneMembri = `
+    <div class="sec-h"><h3 style="font-size:12.5px">Activi (${activi.length})</h3><div class="sp"></div>
+      ${adm?`<button class="btn p sm" data-act="gmnew">+ Adaugă membru</button>`:''}</div>
+    ${activi.length?activi.map(mRow).join(''):'<div class="empty">Niciun membru activ.</div>'}
+    ${inactivi.length?`<div class="sec-h" style="padding-top:12px"><h3 style="font-size:12.5px">Inactivi (${inactivi.length})</h3></div>
+      ${inactivi.map(mRow).join('')}`:''}`;
+
+  /* ---- TASK-URI SĂPTĂMÂNALE ---- */
+  const tRow=t=>{ const st=GTSTAT[t.status]||GTSTAT.activ;
+    const prog=t.target?Math.min(100,Math.round(100*t.done/t.target)):null;
+    return `<div class="li"><div class="sp"><b>${esc(t.titlu)}</b>
+      ${t.descriere?`<small>${esc(t.descriere)}</small>`:''}
+      <small class="dim">${weekLabel(t.week)} · dat de ${esc(t.byName||'—')}${t.closedBy?' · închis de '+esc(t.closedBy):''}</small>
+      ${t.target?`<div style="height:4px;border-radius:2px;background:var(--line);margin-top:6px;overflow:hidden">
+        <div style="height:100%;width:${prog}%;background:${t.status==='ratat'?'var(--red)':'var(--g)'}"></div></div>`:''}</div>
+      ${t.target?`<span class="mono">${t.done}/${t.target}</span>`:''}
+      <span class="tag ${st.c}">${st.t}</span>
+      ${adm&&t.status==='activ'?`<button class="btn sm" data-act="gtprog" data-id="${t.id}">Progres</button>
+        <button class="btn p sm" data-act="gtok" data-id="${t.id}">Îndeplinit</button>
+        <button class="btn d sm" data-act="gtno" data-id="${t.id}">Ratat</button>`:''}
+      ${adm?`<button class="btn d sm" data-act="gtdel" data-id="${t.id}">${ICO('trash',13)}</button>`:''}</div>`;};
+
+  const paneTask = `
+    <div class="sec-h"><h3 style="font-size:12.5px">${weekLabel(W)}</h3><div class="sp"></div>
+      <button class="btn sm" data-act="gwprev">◀</button><button class="btn sm" data-act="gwnext">▶</button>
+      ${adm?`<button class="btn p sm" data-act="gtnew">+ Task nou</button>`:''}</div>
+    ${tk.length?tk.map(tRow).join(''):'<div class="empty">Niciun task în săptămâna asta.</div>'}`;
+
+  /* ---- PREZENȚE ---- */
+  const zile=DAYS.map(([k,nm])=>[k,nm,dayDateOf(k,W)]);
+  const panePrez = `
+    <div class="sec-h"><h3 style="font-size:12.5px">Prezențe pe teritoriu · ${weekLabel(W)}</h3><div class="sp"></div>
+      <button class="btn sm" data-act="gwprev">◀</button><button class="btn sm" data-act="gwnext">▶</button>
+      <span class="tag ${prezMembri?'g':''}">${prezMembri}/${activi.length} membri · ${att.length} prezențe</span></div>
+    ${activi.length?`<div style="overflow:auto"><table class="tbl"><thead><tr><th>Membru</th>
+      ${zile.map(([,nm,d])=>`<th style="text-align:center">${nm.slice(0,3)}<br><span class="mono dim" style="font-size:10px">${roDate(d).slice(0,5)}</span></th>`).join('')}
+      <th style="text-align:center">Total</th></tr></thead><tbody>
+      ${activi.map(m=>`<tr><td><b>${esc(m.nume)}</b>${m.rol?`<br><small class="dim">${esc(m.rol)}</small>`:''}</td>
+        ${zile.map(([,,d])=>{ const a=(S.gangAttend||[]).find(x=>x.gmemberId===m.id&&x.day===d);
+          return `<td style="text-align:center">${adm
+            ? `<button class="btn sm" style="padding:1px 7px;${a?'background:var(--g);color:#000':''}" data-act="gatog" data-id="${m.id}" data-day="${d}" title="${a?'prezent · '+esc(a.byName||''):'absent'}">${a?'✓':'·'}</button>`
+            : (a?'<span class="tag g" style="padding:0 5px">✓</span>':'<span class="dim">·</span>')}</td>`;}).join('')}
+        <td style="text-align:center"><b class="mono">${gangAttOf(m.id,W).length}</b></td></tr>`).join('')}
+      </tbody></table></div>`:'<div class="empty">Adaugă întâi membri activi.</div>'}`;
+
+  /* ---- ISTORIC ---- */
+  const inchise=tkAll.filter(t=>t.status!=='activ');
+  const paneIst = `
+    <div class="grid g4" style="margin-bottom:16px">
+      <div class="stat acc"><div class="k">Task-uri îndeplinite</div><div class="v">${tkAll.filter(t=>t.status==='indeplinit').length}</div></div>
+      <div class="stat"><div class="k">Ratate</div><div class="v" style="color:var(--red)">${tkAll.filter(t=>t.status==='ratat').length}</div></div>
+      <div class="stat"><div class="k">Prezențe în total</div><div class="v">${gangAtt(g.id).length}</div></div>
+      <div class="stat"><div class="k">Membri</div><div class="v">${activi.length}<span class="dim" style="font-size:13px">/${mem.length}</span></div></div>
+    </div>
+    <div class="sec-h"><h3 style="font-size:12.5px">Task-uri închise (${inchise.length})</h3></div>
+    ${inchise.length?inchise.map(tRow).join(''):'<div class="empty">Niciun task închis încă.</div>'}
+    <div class="sec-h" style="padding-top:14px"><h3 style="font-size:12.5px">Ultimele prezențe</h3></div>
+    ${gangAtt(g.id).slice(0,30).map(a=>{const m=gangMemById(a.gmemberId);
+      return `<div class="li"><div class="sp"><b>${m?esc(m.nume):'—'}</b>
+        <small>${roDate(a.day)} · trecut de ${esc(a.byName||'—')}${a.note?' · '+esc(a.note):''}</small></div></div>`;}).join('')
+      ||'<div class="empty">Nicio prezență trecută.</div>'}`;
+
+  const pane={membri:paneMembri,taskuri:paneTask,prezente:panePrez_(),istoric:paneIst}[GTAB]||paneMembri;
+  function panePrez_(){ return panePrez; }
+
+  return H('Gang-uri colaboratoare','Colaborări externe')+P(`
+    ${header}
+    <div class="card" style="padding:18px;margin-bottom:16px">
+      <div class="flex" style="gap:12px;align-items:flex-start">
+        <span style="width:5px;align-self:stretch;min-height:46px;border-radius:3px;background:${esc(g.culoare)}"></span>
+        <div class="sp"><b style="font-size:16px">${esc(g.nume)}</b> ${g.tag?`<span class="mono dim">[${esc(g.tag)}]</span>`:''}
+          <small>${[g.lider&&('lider: '+g.lider), g.teritoriu&&('teritoriu: '+g.teritoriu)].filter(Boolean).map(esc).join(' · ')||'—'}</small>
+          ${g.note?`<small class="dim">${esc(g.note)}</small>`:''}</div>
+        <span class="tag ${g.activ?'g':'r'}">${g.activ?'colaborare activă':'colaborare oprită'}</span>
+        ${adm?`<button class="btn sm" data-act="gedit" data-id="${g.id}">Editează</button>
+          <button class="btn sm" data-act="gtog" data-id="${g.id}">${g.activ?'Oprește':'Reia'}</button>
+          <button class="btn d sm" data-act="gdel" data-id="${g.id}">${ICO('trash',13)}</button>`:''}</div></div>
+    <div class="tabs">
+      <div class="tab ${GTAB==='membri'?'on':''}" data-act="gtab" data-t="membri">Membri (${activi.length})</div>
+      <div class="tab ${GTAB==='taskuri'?'on':''}" data-act="gtab" data-t="taskuri">Task-uri (${tk.length})</div>
+      <div class="tab ${GTAB==='prezente'?'on':''}" data-act="gtab" data-t="prezente">Prezențe (${att.length})</div>
+      <div class="tab ${GTAB==='istoric'?'on':''}" data-act="gtab" data-t="istoric">Istoric</div>
+    </div>
+    <div class="card" style="padding:14px">${pane}</div>`);
+});
+
+/* ---------- acțiuni ---------- */
+ACT.gtab=d=>{ GTAB=d.t; render(); };
+ACT.gsel=d=>{ GSEL=d.id; render(); };
+ACT.gwprev=()=>{ GWEEK=dAdd(gWeek(),-7); render(); };
+ACT.gwnext=()=>{ GWEEK=dAdd(gWeek(),7); render(); };
+
+const gangForm=g=>{ g=g||{}; return `<div class="grid g2">
+  <div class="fld"><label class="f">Numele gang-ului</label><input class="in" id="g_n" value="${esc(g.nume||'')}"></div>
+  <div class="fld"><label class="f">Tag</label><input class="in" id="g_t" value="${esc(g.tag||'')}" placeholder="ex: NBNC"></div>
+  <div class="fld"><label class="f">Liderul lor</label><input class="in" id="g_l" value="${esc(g.lider||'')}"></div>
+  <div class="fld"><label class="f">Teritoriu</label><input class="in" id="g_z" value="${esc(g.teritoriu||'')}"></div>
+  <div class="fld"><label class="f">Culoare</label><input class="in" id="g_c" type="color" value="${esc(g.culoare||'#1ef08a')}" style="padding:3px;height:38px"></div>
+  <div class="fld" style="grid-column:1/-1"><label class="f">Notițe</label><textarea class="in" id="g_no" rows="2">${esc(g.note||'')}</textarea></div>
+</div>`; };
+const gangRead=()=>{ const n=$('#g_n').value.trim(); if(!n){ toast('Numele e obligatoriu.',1); return null; }
+  return {nume:n,tag:$('#g_t').value.trim(),lider:$('#g_l').value.trim(),teritoriu:$('#g_z').value.trim(),
+          culoare:$('#g_c').value,note:$('#g_no').value.trim()}; };
+
+ACT.gnew=()=>{ if(!canGangAdm()) return toast('Doar conducerea și Responsabilul Gang-uri.',1);
+  modal('Adaugă gang',gangForm(),[{label:'Anulează'},{label:'Adaugă',cls:'p',fn:()=>{ const v=gangRead(); if(!v) return false;
+    const g=Object.assign({id:uid(),activ:true,created:new Date().toISOString()},v);
+    S.gangs.push(g); GSEL=g.id; log(`Gang colaborator adăugat: ${g.nume}`);
+    if(typeof dpush==='function') dpush('gang',{titlu:'Colaborare nouă — '+g.nume,detaliu:v.teritoriu?('teritoriu: '+v.teritoriu):''});
+    save(); toast('Gang adăugat'); render(); }}]);};
+ACT.gedit=d=>{ const g=gangById(d.id); if(!g||!canGangAdm()) return;
+  modal('Editează gang',gangForm(g),[{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const v=gangRead(); if(!v) return false;
+    Object.assign(g,v); log(`Gang modificat: ${g.nume}`); save(); toast('Salvat'); render(); }}]);};
+ACT.gtog=d=>{ const g=gangById(d.id); if(!g||!canGangAdm()) return;
+  g.activ=!g.activ; log(`Colaborare ${g.activ?'reluată':'oprită'}: ${g.nume}`); save(); render(); };
+ACT.gdel=d=>{ const g=gangById(d.id); if(!g||!canGangAdm()) return;
+  confirmBox('Șterge gang-ul',`<b>${esc(g.nume)}</b> se șterge definitiv, împreună cu membrii, task-urile și prezențele lui.`,()=>{
+    (S.gangMembers||[]).filter(m=>m.gangId===g.id).forEach(m=>dbDel('gang_members',m.id));
+    (S.gangTasks||[]).filter(t=>t.gangId===g.id).forEach(t=>dbDel('gang_tasks',t.id));
+    (S.gangAttend||[]).filter(a=>a.gangId===g.id).forEach(a=>dbDel('gang_attend',a.id));
+    S.gangMembers=(S.gangMembers||[]).filter(m=>m.gangId!==g.id);
+    S.gangTasks=(S.gangTasks||[]).filter(t=>t.gangId!==g.id);
+    S.gangAttend=(S.gangAttend||[]).filter(a=>a.gangId!==g.id);
+    S.gangs=gangs().filter(x=>x.id!==g.id); dbDel('gangs',g.id); GSEL='';
+    log(`Gang șters: ${g.nume}`); save(); toast('Șters'); render(); },1);};
+
+const gmForm=m=>{ m=m||{}; return `<div class="grid g2">
+  <div class="fld"><label class="f">Nume și prenume</label><input class="in" id="m_n" value="${esc(m.nume||'')}"></div>
+  <div class="fld"><label class="f">CNP</label><input class="in" id="m_c" inputmode="numeric" value="${m.cnp||''}"></div>
+  <div class="fld"><label class="f">Rol în gang</label><input class="in" id="m_r" value="${esc(m.rol||'')}" placeholder="ex: lider, soldat"></div>
+  <div class="fld"><label class="f">Telefon</label><input class="in" id="m_t" value="${esc(m.telefon||'')}"></div>
+  <div class="fld" style="grid-column:1/-1"><label class="f">Notițe</label><textarea class="in" id="m_no" rows="2">${esc(m.note||'')}</textarea></div>
+</div><div class="dim" style="font-size:11.5px;margin-top:6px">Evidența noastră — persoana nu primește acces la panel.</div>`; };
+const gmRead=()=>{ const n=$('#m_n').value.trim(); if(!n){ toast('Numele e obligatoriu.',1); return null; }
+  const c=$('#m_c').value.trim();
+  return {nume:n,cnp:c?+c:null,rol:$('#m_r').value.trim(),telefon:$('#m_t').value.trim(),note:$('#m_no').value.trim()}; };
+
+ACT.gmnew=()=>{ if(!canGangAdm()) return toast('Doar conducerea și Responsabilul Gang-uri.',1);
+  const g=gangById(GSEL); if(!g) return;
+  modal('Adaugă membru — '+g.nume,gmForm(),[{label:'Anulează'},{label:'Adaugă',cls:'p',fn:()=>{ const v=gmRead(); if(!v) return false;
+    S.gangMembers.push(Object.assign({id:uid(),gangId:g.id,activ:true,created:new Date().toISOString()},v));
+    log(`Membru de gang adăugat: ${v.nume} (${g.nume})`); save(); toast('Adăugat'); render(); }}]);};
+ACT.gmedit=d=>{ const m=gangMemById(d.id); if(!m||!canGangAdm()) return;
+  modal('Editează membru',gmForm(m),[{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ const v=gmRead(); if(!v) return false;
+    Object.assign(m,v); save(); toast('Salvat'); render(); }}]);};
+ACT.gmtog=d=>{ const m=gangMemById(d.id); if(!m||!canGangAdm()) return;
+  m.activ=!m.activ; log(`Membru de gang ${m.activ?'reactivat':'marcat inactiv'}: ${m.nume}`); save(); render(); };
+ACT.gmdel=d=>{ const m=gangMemById(d.id); if(!m||!canGangAdm()) return;
+  confirmBox('Șterge membrul',`<b>${esc(m.nume)}</b> se șterge, cu tot cu prezențele lui.`,()=>{
+    (S.gangAttend||[]).filter(a=>a.gmemberId===m.id).forEach(a=>dbDel('gang_attend',a.id));
+    S.gangAttend=(S.gangAttend||[]).filter(a=>a.gmemberId!==m.id);
+    S.gangMembers=(S.gangMembers||[]).filter(x=>x.id!==m.id); dbDel('gang_members',m.id);
+    log(`Membru de gang șters: ${m.nume}`); save(); toast('Șters'); render(); },1);};
+
+/* prezență: comutator pe o zi anume, din tabel */
+ACT.gatog=d=>{ if(!canGangAdm()) return toast('Doar conducerea și Responsabilul Gang-uri.',1);
+  const m=gangMemById(d.id); if(!m) return;
+  const ex=(S.gangAttend||[]).find(a=>a.gmemberId===m.id&&a.day===d.day);
+  if(ex){ S.gangAttend=S.gangAttend.filter(a=>a.id!==ex.id); dbDel('gang_attend',ex.id);
+    log(`Prezență ștearsă: ${m.nume} (${roDate(d.day)})`); }
+  else { S.gangAttend.push({id:uid(),gangId:m.gangId,gmemberId:m.id,day:d.day,byName:me().nume,note:'',created:new Date().toISOString()});
+    log(`Prezență pe teritoriu: ${m.nume} (${roDate(d.day)})`); }
+  RENDER_KEEP=$('#main')?$('#main').scrollTop:0; save(); render(); };
+/* prezență rapidă pe ziua de azi, din lista de membri */
+ACT.gmpz=d=>{ const m=gangMemById(d.id); if(m) ACT.gatog({id:m.id,day:today()}); };
+
+ACT.gtnew=()=>{ if(!canGangAdm()) return toast('Doar conducerea și Responsabilul Gang-uri.',1);
+  const g=gangById(GSEL); if(!g) return; const W=gWeek();
+  modal('Task săptămânal — '+g.nume,`<div class="grid g2">
+    <div class="fld" style="grid-column:1/-1"><label class="f">Titlu</label><input class="in" id="k_t" placeholder="ex: 3 livrări pe teritoriu"></div>
+    <div class="fld"><label class="f">Țintă (număr)</label><input class="in" id="k_q" type="number" min="1" placeholder="opțional"></div>
+    <div class="fld"><label class="f">Săptămâna</label><input class="in" value="${esc(weekLabel(W))}" disabled></div>
+    <div class="fld" style="grid-column:1/-1"><label class="f">Descriere</label><textarea class="in" id="k_d" rows="2"></textarea></div>
+  </div>`,[{label:'Anulează'},{label:'Atribuie',cls:'p',fn:()=>{ const t=$('#k_t').value.trim();
+    if(!t){ toast('Titlul e obligatoriu.',1); return false; }
+    const q=+$('#k_q').value||null;
+    S.gangTasks.unshift({id:uid(),gangId:g.id,week:W,titlu:t,descriere:$('#k_d').value.trim(),
+      target:q,done:0,status:'activ',byName:me().nume,closedBy:'',closedAt:null,note:'',created:new Date().toISOString()});
+    log(`Task de gang atribuit: ${g.nume} — ${t}`);
+    if(typeof dpush==='function') dpush('gang',{titlu:g.nume+' — task nou',detaliu:t+(q?' · țintă '+q:'')});
+    save(); toast('Task atribuit'); GTAB='taskuri'; render(); }}]);};
+ACT.gtprog=d=>{ const t=(S.gangTasks||[]).find(x=>x.id===d.id); if(!t||!canGangAdm()) return;
+  modal('Progres — '+t.titlu,`<div class="fld"><label class="f">Realizat${t.target?' (din '+t.target+')':''}</label>
+    <input class="in" id="k_p" type="number" min="0" value="${t.done}"></div>`,
+  [{label:'Anulează'},{label:'Salvează',cls:'p',fn:()=>{ t.done=+$('#k_p').value||0;
+    if(t.target&&t.done>=t.target){ t.status='indeplinit'; t.closedBy=me().nume; t.closedAt=new Date().toISOString(); }
+    save(); toast('Actualizat'); render(); }}]);};
+ACT.gtok=d=>{ const t=(S.gangTasks||[]).find(x=>x.id===d.id); if(!t||!canGangAdm()) return;
+  t.status='indeplinit'; t.closedBy=me().nume; t.closedAt=new Date().toISOString(); if(t.target) t.done=t.target;
+  log(`Task de gang îndeplinit: ${t.titlu}`); save(); toast('Îndeplinit'); render(); };
+ACT.gtno=d=>{ const t=(S.gangTasks||[]).find(x=>x.id===d.id); if(!t||!canGangAdm()) return;
+  t.status='ratat'; t.closedBy=me().nume; t.closedAt=new Date().toISOString();
+  log(`Task de gang ratat: ${t.titlu}`); save(); toast('Marcat ratat'); render(); };
+ACT.gtdel=d=>{ const t=(S.gangTasks||[]).find(x=>x.id===d.id); if(!t||!canGangAdm()) return;
+  S.gangTasks=S.gangTasks.filter(x=>x.id!==t.id); dbDel('gang_tasks',t.id); save(); toast('Șters'); render(); };
 
 </script>
 <script>
@@ -4754,6 +5446,11 @@ function liveMap(){
     rulota_access:{arr:'rulotaAccess', map:raIn},
     actions:      {arr:'actions',      map:acIn},
     action_participants:{arr:'actionParts', map:apaIn},
+    adv_tasks:   {arr:'advTasks',      map:atIn},
+    gangs:        {arr:'gangs',        map:gIn},
+    gang_members: {arr:'gangMembers',  map:gmIn},
+    gang_tasks:   {arr:'gangTasks',    map:gtIn},
+    gang_attend:  {arr:'gangAttend',   map:gaIn},
     blacklist:    {arr:'blacklist',    map:blIn},
     logs:         {arr:'logs',         map:l=>({id:l.id,who:l.who,what:l.what,ts:l.ts})},
     member_notes: {arr:'notes',        map:n=>({id:n.id,memberId:n.member_id,text:n.text,by:n.by_name||'',created:n.created})},
@@ -4789,7 +5486,7 @@ function liveApply(payload){
       Object.assign(S.settings,{
         factionName:row.faction_name??S.settings.factionName, warnPenaltyDays:row.warn_penalty_days??S.settings.warnPenaltyDays,
         warnLimit:row.warn_limit??S.settings.warnLimit, ranksMare:row.ranks_mare||S.settings.ranksMare,
-        ranksMica:row.ranks_mica||S.settings.ranksMica, guildId:row.guild_id||'', autoRank:row.auto_rank!==false,
+        ranksMica:row.ranks_mica||S.settings.ranksMica, guildId:row.guild_id||'', autoRank:row.auto_rank!==false, notify:row.notify||{},
         laundryResetAt:row.laundry_reset_at||null, rulotaWeek:row.rulota_week||null});
       return true;
     }
@@ -4990,7 +5687,10 @@ function rememberRoles(ids){
    Gradul vine de la rolul de grad cu prioritatea cea mai mare, familia de la rolul de familie
    dacă există, altfel din rolul de grad. */
 function attrsFromRoles(ids){
-  return { coordonator: S.droles.some(r=>ids.includes(r.roleId)&&r.attr==='coordonator') };
+  const out={};
+  FUNCTII.forEach(([k])=>{ const a=ATTRKEY[k];
+    out[k]=S.droles.some(r=>ids.includes(r.roleId)&&r.attr===a); });
+  return out;
 }
 function rankFromRoles(ids){
   const byPrio=(a,b)=>(b.priority||0)-(a.priority||0);
@@ -5113,8 +5813,13 @@ const NAV=[
   {r:'cereri',ic:'mail',t:'Învoiri & Întârzieri',badge:()=>S.requests.filter(r=>r.status==='pending').length,hot:1,mafia:1},
   {r:'rulota',ic:'truck',t:'Rulotă',badge:()=>S.reservations.filter(r=>r.status==='pending'&&weekOf(r.created)===weekStart()).length,hot:1,mafia:1},
   {r:'actiuni',ic:'target',t:'Acțiuni',mafia:1,badge:()=>actLive().filter(a=>actOpen(a)).length,hot:1},
+  {r:'avansare',ic:'trending',t:'Task-uri de avansare',mafia:1,hot:1,
+   onlyIf:()=>{const u=me();return isLead(u)||canTaskAdm(u)||(u&&u.familie==='mare');},
+   badge:()=>advTasks().filter(t=>t.status==='predat'||advLate(t)).length},
   {r:'taskuri',ic:'check2',t:'Task-uri săptămânale',hot:1,mafia:1,
    badge:()=>myOpenTasks().length||S.tasks.filter(t=>taskIn(t,weekStart())&&t.status==='late').length},
+  {r:'ganguri',ic:'users',t:'Gang-uri colaboratoare',mafia:1,
+   badge:()=>(S.gangs||[]).filter(g=>g.activ).length},
   {grp:'Afaceri'},
   {r:'cont',ic:'user',t:'Contul meu',onlyIf:()=>!isMafia()},
   {r:'afaceri',ic:'briefcase',t:'Afaceri',badge:()=>isMafia()?S.applications.filter(x=>x.status==='pending').length:0,hot:1},
