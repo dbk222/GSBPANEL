@@ -16,9 +16,7 @@
 <style>
 /* ====================================================================
    GSB PANEL — sistemul vizual
-   Ideea: „Green Street" e o stradă, deci semnul ei e o placă de stradă.
-   Placa verde apare într-un singur loc (titlul paginii). Restul e negru
-   pur, linii subțiri și verdele aprins doar unde ai ceva de apăsat.
+   Negru pur, linii subțiri, verde aprins doar unde ai ceva de apăsat.
    ==================================================================== */
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -27,8 +25,8 @@
   --line:#1b2220; --line-2:#2c3733;
   /* text: toate trei trec de 4.5:1 pe negru */
   --txt:#f0f5f2; --txt-2:#abb8b1; --txt-3:#7f8d86;
-  /* verde: placa (plin) și semnalul (aprins) */
-  --sign:#0a6a40; --g:#1ef08a; --g-dim:#2fbf7c; --g-glow:rgba(30,240,138,.16); --g-soft:rgba(30,240,138,.07);
+  /* verde */
+  --g:#1ef08a; --g-dim:#2fbf7c; --g-glow:rgba(30,240,138,.16); --g-soft:rgba(30,240,138,.07);
   /* stări */
   --red:#ff6370; --amber:#ffb84a; --blue:var(--txt);
   /* aliasuri folosite de stilurile vechi din pagini */
@@ -115,12 +113,12 @@ nav{flex:1;overflow-y:auto;padding:2px 10px 12px;scrollbar-width:thin;scrollbar-
 main{overflow-y:auto;position:relative;min-width:0;background:var(--bg)}
 .page{padding:20px 28px 72px;max-width:1520px}
 
-/* bara de sus + placa de stradă */
+/* bara de sus: iconița și numele paginii */
 .top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;height:64px;padding:0 28px;background:#000;border-bottom:1px solid var(--line)}
-.plate{display:inline-flex;align-items:center;height:36px;padding:3px 16px 0;border-radius:7px;background:var(--sign);color:#fff;
-  box-shadow:inset 0 0 0 2.5px var(--sign),inset 0 0 0 4px rgba(255,255,255,.92);max-width:100%;min-width:0}
-.plate h2{font-size:18px;font-weight:750;letter-spacing:-.15px;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:3px 0}
-.top .crumb{font-size:13.5px;color:var(--txt-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ptitle{display:flex;align-items:center;gap:11px;min-width:0}
+.ptitle .ico{color:var(--g)}
+.ptitle h2{font-size:22px;font-weight:750;letter-spacing:-.4px;line-height:1.2;padding-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top .crumb{border-left:1px solid var(--line-2);padding:3px 0 1px 14px;font-size:13.5px;color:var(--txt-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .top .sp{flex:1}
 .top .menub{display:none}
 .findb{display:flex;align-items:center;gap:9px;width:250px;height:34px;padding:0 8px 0 11px;border-radius:var(--r-s);border:1px solid var(--line-2);background:var(--panel);color:var(--txt-3);cursor:pointer;font-size:13.5px;text-align:left}
@@ -410,8 +408,7 @@ select.in[style]{padding:4px 28px 3px 10px!important;font-size:13.5px!important;
 #login{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:#000;overflow:auto}
 #login .lgwrap{width:100%;max-width:400px;padding:28px}
 .brandmark.tag{display:flex;flex-direction:column;align-items:center;gap:14px;margin-bottom:30px;white-space:normal}
-.brandmark .plate{height:48px;padding:4px 24px 0;border-radius:9px}
-.brandmark .plate h1{font-size:23px;font-weight:750;letter-spacing:-.2px;color:#fff;line-height:1}
+.ltitle h1{font-size:26px;font-weight:750;letter-spacing:-.5px;color:#fff;line-height:1.1;text-align:center}
 .lgcard{padding:0;background:none;border:0}
 .lgcard h2{font-size:18px;font-weight:700;margin-bottom:4px}
 .lgcard .sub{font-size:14px;color:var(--txt-2);margin-bottom:18px}
@@ -430,7 +427,7 @@ select.in[style]{padding:4px 28px 3px 10px!important;font-size:13.5px!important;
   .navopen .scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:55}
   .side-top .railbtn{display:none!important}
   .nav-i{height:40px}
-  .top{padding:0 14px;gap:10px}.top .menub{display:grid}
+  .top{padding:0 14px;gap:10px}.ptitle h2{font-size:19px}.top .menub{display:grid}
   .findb{width:34px;padding:0;justify-content:center}.findb span,.findb kbd{display:none}
   .page{padding:16px 14px 72px}
   .g2,.g3{grid-template-columns:minmax(0,1fr)}
@@ -1602,7 +1599,13 @@ const ACT={};
 </script>
 <script>
 /* ===== VIEWS ===== */
-const H=(t,c)=>`<div class="top"><button class="btn sm menub" data-act="menu" aria-label="Meniu" style="padding:0 8px">${ICO('menu',16)}</button><div class="plate"><h2>${esc(t)}</h2></div>${c?`<div class="crumb">${esc(c)}</div>`:''}<div class="sp"></div>${searchBtn()}${notifBtn()}<div id="topx"></div></div>`;
+const H=(t,c)=>`<div class="top"><button class="btn sm menub" data-act="menu" aria-label="Meniu" style="padding:0 8px">${ICO('menu',16)}</button><div class="ptitle">${pageIco()}<h2>${esc(t)}</h2></div>${c?`<div class="crumb">${esc(c)}</div>`:''}<div class="sp"></div>${searchBtn()}${notifBtn()}<div id="topx"></div></div>`;
+/* iconița paginii: aceeași ca în meniu, ca să știi mereu unde ești */
+function pageIco(){
+  const [b,a]=(location.hash||'#dash').slice(1).split('/');
+  const n=NAV.find(x=>x.r===b+'/'+a)||NAV.find(x=>x.r===b)||{ic:b==='lista'?'users':'user'};
+  return ICO(n.ic,20);
+}
 /* căutare globală */
 function searchBtn(){
   const u=typeof me==='function'?me():null; if(!u) return '';
@@ -1881,7 +1884,7 @@ route('membru',(id)=>{
   const wk=weekStart(), tks=S.tasks.filter(t=>t.memberId===m.id);
   const reqs=S.requests.filter(r=>r.memberId===m.id);
   const seeNotes=anyLead(u)&&u.id!==m.id, notes=seeNotes?notesFor(m.id):[];
-  return H(m.nume,'Familia '+(m.familie==='mare'?'Mare':'Mică'))+P(`
+  return H('Profil','Familia '+(m.familie==='mare'?'Mare':'Mică'))+P(`
   <div class="phead">
     <div class="pav">${esc(initials(m.nume))}</div>
     <div style="flex:1;min-width:240px">
@@ -2056,7 +2059,7 @@ route('rankup',()=>{
   const all=roster().filter(m=>m.familie===fam);
   const el=all.filter(eligible), kick=all.filter(proposedKick), warned=all.filter(m=>m.warns>0&&!proposedKick(m));
   const rs=ranks(fam);
-  return H('Rank Up & Faction Warn','Promovări și sancțiuni')+P(`
+  return H('Rank up și warn','Promovări și sancțiuni')+P(`
   <div class="tabs">
     <div class="tab ${fam==='mare'?'on':''}" data-act="rufam" data-f="mare">Familia Mare (${roster().filter(m=>m.familie==='mare').length})</div>
     <div class="tab ${fam==='mica'?'on':''}" data-act="rufam" data-f="mica">Familia Mică (${roster().filter(m=>m.familie==='mica').length})</div>
@@ -5652,7 +5655,7 @@ function loginScreen(){
   const local = location.protocol==='file:';
   $('#login .lgwrap').innerHTML=`
   <div class="brandmark tag"><svg width="188" height="118" viewBox="0 0 112 70"><use href="#gsbTag"/></svg>
-    <div class="plate"><h1>${esc(S.settings.factionName)}</h1></div></div>
+    <div class="ltitle"><h1>${esc(S.settings.factionName)}</h1></div></div>
   <div class="card lgcard">
     <h2>Autentificare</h2><div class="sub">Accesul pe panel se face exclusiv prin contul de Discord.</div>
     ${local
@@ -5902,7 +5905,7 @@ function enter(){
 function bootMsg(t,err){
   $('#login').style.display='grid'; $('#app').style.display='none';
   $('#login .lgwrap').innerHTML=`<div class="brandmark tag"><svg width="188" height="118" viewBox="0 0 112 70"><use href="#gsbTag"/></svg>
-    <div class="plate"><h1>Green Street Bloods</h1></div></div>
+    <div class="ltitle"><h1>Green Street Bloods</h1></div></div>
     <div class="card lgcard" style="text-align:center">
       <div style="font-size:22px;margin-bottom:10px;color:${err?'var(--red)':'var(--g)'}">${err?'✕':'◌'}</div>
       <div class="muted" style="font-size:13px">${esc(t)}</div>
